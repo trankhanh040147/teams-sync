@@ -1,0 +1,4 @@
+node_modules/
+.teams-sync/
+.DS_Store
+*.log

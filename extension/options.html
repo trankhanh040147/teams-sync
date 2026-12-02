@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>teams-sync bridge</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 24px; max-width: 520px; color: #222; }
+  label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  input { width: 100%; padding: 6px 8px; box-sizing: border-box; }
+  button { margin-top: 16px; padding: 6px 14px; }
+  #status { margin-top: 16px; white-space: pre-wrap; }
+</style>
+<h2>teams-sync bridge</h2>
+<p>Run <code>teams-sync token</code> and paste the value here. The bridge runs inside <code>teams-sync mcp</code> or <code>teams-sync sync</code>.</p>
+<label for="port">Bridge port</label>
+<input id="port" type="number" value="8790">
+<label for="token">Bridge token</label>
+<input id="token" type="password" autocomplete="off">
+<button id="save">Save and test</button>
+<div id="status"></div>
+<script src="options.js"></script>
