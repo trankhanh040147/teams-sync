@@ -4,7 +4,27 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { matches, type Config } from './config.ts'
 import { GraphError, type Chat, type ChatMessage, type Graph } from './graph.ts'
 import { htmlToText, textToHtml } from './html.ts'
-import { senderName, type Store, type TeamsEvent } from './store.ts'
+import type { Store, StoredMessage, TeamsEvent } from './store.ts'
+
+function senderName(msg: ChatMessage): string {
+  return msg.from?.user?.displayName ?? msg.from?.application?.displayName ?? 'system'
+}
+
+export function toStored(msg: ChatMessage, meId: string): StoredMessage {
+  const fromMe = msg.from?.user?.id === meId
+  const quoted = (msg.attachments ?? []).find(a => a.contentType === 'messageReference')
+  const attachments = (msg.attachments ?? [])
+    .filter(a => a.contentType !== 'messageReference')
+    .map(a => ({ kind: (/^image\//.test(a.contentType) ? 'image' : 'file') as 'image' | 'file', name: a.name ?? a.contentType, url: a.contentUrl ?? undefined }))
+  return {
+    id: msg.id, time: msg.createdDateTime, sender: fromMe ? 'me' : senderName(msg), senderId: msg.from?.user?.id, fromMe,
+    text: msg.body.contentType === 'html' ? htmlToText(msg.body.content) : msg.body.content.trim(),
+    ...(quoted ? { quote: { sender: 'message', text: quoted.name ?? '(quoted message)' } } : {}),
+    ...(attachments.length ? { attachments } : {}),
+    ...(msg.lastEditedDateTime ? { edited: true } : {}),
+    ...(msg.deletedDateTime ? { deleted: true } : {}),
+  }
+}
 
 export function messageText(msg: ChatMessage): string {
   const body = msg.body.contentType === 'html' ? htmlToText(msg.body.content) : msg.body.content.trim()
@@ -68,19 +88,15 @@ export class SyncEngine {
       : { since: state.cursor, limit: 500 })
     let changes = 0
     for (const msg of msgs) {
+      if (!state.cursor || msg.lastModifiedDateTime > state.cursor) state.cursor = msg.lastModifiedDateTime
       if (msg.messageType !== 'message') continue
-      const text = messageText(msg)
-      const change = this.#store.record(chat.id, msg, text)
+      const m = toStored(msg, meId)
+      const change = this.#store.record(chat.id, m)
       if (!change) continue
       changes++
       // Backfill is written to disk but never pushed as live events.
       if (isNew) continue
-      this.#emit({
-        type: 'message', change, chatId: chat.id, chatName: name, chatType: chat.chatType,
-        messageId: msg.id, senderId: msg.from?.user?.id ?? '', sender: senderName(msg),
-        fromMe: msg.from?.user?.id === meId, text, createdAt: msg.createdDateTime,
-        file: this.#store.mdPath(chat.id),
-      })
+      this.#emit({ type: 'message', change, chatId: chat.id, chatName: name, chatType: chat.chatType, file: this.#store.mdPath(chat.id), at: new Date().toISOString(), msg: m })
     }
     state.previewId = chat.lastMessagePreview?.id
     return changes
@@ -98,7 +114,7 @@ export class SyncEngine {
       const chat = await this.#graph.chat(chatId)
       this.#store.ensureChat(chatId, await this.#chatName(chat, me.id), chat.chatType, chat.webUrl)
     }
-    this.#store.record(chatId, msg, messageText(msg))
+    this.#store.record(chatId, toStored(msg, me.id))
     this.#store.save()
     return msg
   }

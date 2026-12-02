@@ -1,13 +1,32 @@
 {
   "manifest_version": 3,
   "name": "teams-sync bridge",
-  "version": "0.1.0",
-  "description": "Mirrors the open Teams (teams.live.com) chat to the local teams-sync bridge and sends replies you approved in Claude.",
-  "permissions": ["storage"],
-  "host_permissions": ["http://127.0.0.1/*", "https://teams.live.com/*"],
-  "background": { "service_worker": "background.js" },
-  "content_scripts": [
-    { "matches": ["https://teams.live.com/*"], "js": ["selectors.js", "content.js"], "run_at": "document_idle" }
+  "version": "0.2.0",
+  "description": "Mirrors Teams (teams.live.com) chats to the local teams-sync bridge and runs commands you approved in Claude (send, switch chat, load history).",
+  "permissions": [
+    "storage"
   ],
-  "options_page": "options.html"
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://teams.live.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://teams.live.com/*"
+      ],
+      "js": [
+        "selectors.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "options_page": "options.html",
+  "action": {
+    "default_title": "teams-sync"
+  }
 }

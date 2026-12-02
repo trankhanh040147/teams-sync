@@ -1,13 +1,17 @@
 import { Auth } from './auth.ts'
-import { Bridge, sendViaBridge } from './bridge.ts'
+import { Bridge, bridgeRequest, commandViaBridge, type CommandKind, type CommandResult } from './bridge.ts'
 import type { Config } from './config.ts'
 import { Graph } from './graph.ts'
 import type { Backend } from './mcp.ts'
 import type { Store, TeamsEvent } from './store.ts'
 import { SyncEngine } from './sync.ts'
 
+const ago = (t: number) => (t ? `${Math.round((Date.now() - t) / 1000)}s ago` : 'never')
+
 export function graphBackend(cfg: Config, store: Store): Backend & { engine(): SyncEngine } {
   let engine: SyncEngine | undefined
+  let lastError = ''
+  let lastOk = 0
   const listeners: ((ev: TeamsEvent) => void)[] = []
   // Built lazily so the MCP server still starts (and reports a clear error) without a clientId.
   const get = () => {
@@ -18,12 +22,21 @@ export function graphBackend(cfg: Config, store: Store): Backend & { engine(): S
     return engine
   }
   return {
+    mode: 'graph',
     engine: get,
-    start: (signal, log) => get().run(signal, log),
+    start: (signal, log) => get().run(signal, s => {
+      if (s.startsWith('sync error')) lastError = s
+      else lastOk = Date.now()
+      log(s)
+    }),
     onEvent: fn => { listeners.push(fn); engine?.onEvent(fn) },
-    async send(chatId, text) {
+    async send(chatId, text, opts) {
+      if (opts.replyTo || opts.images?.length) throw new Error('reply_to and image_paths are only supported in browser mode')
       const m = await get().send(chatId, text)
-      return `sent message_id=${m.id}${m.webUrl ? ` ${m.webUrl}` : ''}`
+      return `sent message_id=${m.id}`
+    },
+    async status() {
+      return [`poll every ${cfg.pollSeconds}s · last change ${ago(lastOk)}`, lastError ? `last error: ${lastError}` : 'no errors']
     },
     syncNow: () => get().pollOnce(),
   }
@@ -31,7 +44,10 @@ export function graphBackend(cfg: Config, store: Store): Backend & { engine(): S
 
 export function browserBackend(cfg: Config, store: Store): Backend & { bridge: Bridge } {
   const bridge = new Bridge(cfg, store)
+  const run = (kind: CommandKind, chatId: string, payload: any, leader: boolean): Promise<CommandResult> =>
+    leader ? bridge.command(kind, chatId, payload) : commandViaBridge(cfg, kind, chatId, payload)
   return {
+    mode: 'browser',
     bridge,
     async start(signal, log) {
       const port = await bridge.listen()
@@ -40,10 +56,35 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
       bridge.close()
     },
     onEvent: fn => bridge.onEvent(fn),
-    async send(chatId, text, leader) {
-      const r = leader ? await bridge.send(chatId, text) : await sendViaBridge(cfg, chatId, text)
+    async send(chatId, text, opts, leader) {
+      const images = Bridge.loadFiles(opts.images)
+      const r = await run('send', chatId, { text, replyTo: opts.replyTo, images }, leader)
       if (!r.ok) throw new Error(r.error ?? 'send failed')
       return 'sent (the Teams tab confirmed the message appeared in the chat)'
+    },
+    open: (chatId, leader) => run('open', chatId, {}, leader),
+    history: (chatId, opts, leader) => run('history', chatId, opts, leader),
+    async status(leader) {
+      let s: ReturnType<Bridge['statusReport']>
+      try {
+        s = leader ? bridge.statusReport() : await bridgeRequest(cfg, '/status')
+      } catch (err) {
+        return [`bridge: NOT reachable on 127.0.0.1:${cfg.bridgePort} (${(err as Error).message})`, 'fix: start an MCP client with the teams server (Claude Code / Claude Desktop) or run `teams-sync sync`.']
+      }
+      const out = [
+        `bridge: listening on 127.0.0.1:${cfg.bridgePort} · up ${Math.round((s.now - s.startedAt) / 60000)} min · pending commands ${s.pending}`,
+        `extension: last poll ${ago(s.lastPoll)} · last snapshot ${ago(s.lastIngest)}`,
+      ]
+      const d = s.diag
+      if (d) {
+        const open = d.openChatId ? store.chat(d.openChatId)?.name ?? d.openChatId : 'none'
+        out.push(`Teams tab: open chat "${open}" · ${d.messagesOnScreen ?? 0} messages on screen · extension ${d.version ?? '?'}`)
+      }
+      const warn: string[] = []
+      if (!s.lastPoll || Date.now() - s.lastPoll > 15_000) warn.push('No Teams tab is talking to the bridge. Open https://teams.live.com in Chrome with the teams-sync extension enabled (reload the tab after installing/reloading the extension), and check the token in the extension options.')
+      for (const p of d?.problems ?? []) warn.push(`Teams page: ${p}. The Teams web UI may have changed; update extension/selectors.js.`)
+      out.push(warn.length ? `warnings:\n- ${warn.join('\n- ')}` : 'warnings: none')
+      return out
     },
   }
 }

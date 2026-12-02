@@ -1,5 +1,5 @@
-// Talks to the local teams-sync bridge on behalf of the content script.
-// Host permission on 127.0.0.1 lets the service worker call it without CORS issues.
+// Talks to the local teams-sync bridge on behalf of the content script and shows a badge per tab:
+// "on" (green) connected, "!" (orange) Teams page changed, "off" (red) bridge unreachable.
 async function config() {
   const { port = 8790, token = '' } = await chrome.storage.local.get(['port', 'token'])
   return { port, token }
@@ -17,16 +17,41 @@ async function call(path, body) {
   return res.json()
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+const tabProblems = new Map()
+
+function badge(tabId, state, title) {
+  if (tabId === undefined) return
+  const look = { on: ['on', '#2e7d32'], warn: ['!', '#ef6c00'], off: ['off', '#c62828'] }[state]
+  chrome.action.setBadgeText({ tabId, text: look[0] }).catch(() => {})
+  chrome.action.setBadgeBackgroundColor({ tabId, color: look[1] }).catch(() => {})
+  chrome.action.setTitle({ tabId, title: `teams-sync: ${title}` }).catch(() => {})
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  const tabId = sender.tab?.id
   const run = async () => {
     switch (msg.type) {
-      case 'ingest': return call('/ingest', { chats: msg.chats })
+      case 'ingest': return call('/ingest', { chats: msg.chats, diag: msg.diag })
+      case 'file': return call('/file', msg.body)
       case 'outbox': return call('/outbox')
-      case 'done': return call(`/outbox/${msg.id}`, { ok: msg.ok, error: msg.error })
+      case 'done': return call(`/outbox/${msg.id}`, { ok: msg.ok, error: msg.error, data: msg.data })
       case 'health': return call('/health')
       default: throw new Error(`unknown message ${msg.type}`)
     }
   }
-  run().then(data => reply({ ok: true, data }), err => reply({ ok: false, error: String(err.message ?? err) }))
+  run().then(
+    data => {
+      if (msg.type === 'ingest') tabProblems.set(tabId, msg.diag?.problems ?? [])
+      if (msg.type === 'ingest' || msg.type === 'outbox') {
+        const problems = tabProblems.get(tabId) ?? []
+        badge(tabId, problems.length ? 'warn' : 'on', problems.length ? problems.join('; ') : 'connected')
+      }
+      reply({ ok: true, data })
+    },
+    err => {
+      if (msg.type !== 'health') badge(tabId, 'off', `bridge unreachable: ${err.message ?? err}`)
+      reply({ ok: false, error: String(err.message ?? err) })
+    },
+  )
   return true
 })
