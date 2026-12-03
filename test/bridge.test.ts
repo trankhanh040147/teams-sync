@@ -137,6 +137,18 @@ test('browser bridge: ingest, push, send round-trip through the outbox', async (
     assert.match(status, /Teams tab: open chat "Project Alpha v2" · 2 messages on screen · extension 0\.2\.0/)
     assert.match(status, /Teams page: message box not found/)
 
+    // Long-poll: a waiting tab gets the command as soon as it is queued, not on its next timer tick.
+    const t0 = Date.now()
+    const waitingPoll = ext('/outbox?wait=20').then(r => r.json())
+    await sleep(300)
+    assert.match(((await client.callTool({ name: 'teams_status', arguments: {} })) as any).content[0].text, /extension: connected \(1 tab waiting for commands\)/)
+    const quick = client.callTool({ name: 'teams_send', arguments: { chat: CHAT, text: 'nhanh' } })
+    const polled = await waitingPoll
+    assert.ok(Date.now() - t0 < 5000, 'long-poll answered promptly')
+    assert.equal(polled.items[0].payload.text, 'nhanh')
+    await ext(`/outbox/${polled.items[0].id}`, { ok: true })
+    await quick
+
     const unknown: any = await client.callTool({ name: 'teams_send', arguments: { chat: 'nope', text: 'x' } })
     assert.match(unknown.content[0].text, /No synced chat matches "nope"/)
   } finally {

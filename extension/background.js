@@ -33,7 +33,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     switch (msg.type) {
       case 'ingest': return call('/ingest', { chats: msg.chats, diag: msg.diag })
       case 'file': return call('/file', msg.body)
-      case 'outbox': return call('/outbox')
+      case 'outbox': return call(`/outbox${msg.wait ? `?wait=${msg.wait}` : ''}`)
       case 'done': return call(`/outbox/${msg.id}`, { ok: msg.ok, error: msg.error, data: msg.data })
       case 'health': return call('/health')
       default: throw new Error(`unknown message ${msg.type}`)

@@ -186,11 +186,32 @@
     await bg({ type: 'file', body: { chatId: n.chatId, id: n.id, index: n.index, mime: blob.type, dataBase64: btoa(bin) } })
   }
 
-  let timer = 0
-  new MutationObserver(() => {
-    clearTimeout(timer)
-    timer = setTimeout(pushSnapshot, 700)
-  }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  // At most one scan per 700ms. A change right after a scan runs on the next mutation or on a
+  // trailing timer; background tabs throttle that timer, but Teams mutates the DOM often enough.
+  let snapRunning = false
+  let snapDirty = false
+  let lastScan = 0
+  let trailing = 0
+  async function snapshotSoon() {
+    if (snapRunning) { snapDirty = true; return }
+    const wait = 700 - (Date.now() - lastScan)
+    if (wait > 0) {
+      if (!trailing) trailing = setTimeout(() => { trailing = 0; snapshotSoon() }, wait)
+      return
+    }
+    snapRunning = true
+    try {
+      do {
+        snapDirty = false
+        lastScan = Date.now()
+        await pushSnapshot().catch(err => log('snapshot failed', err))
+      } while (snapDirty && Date.now() - lastScan >= 700)
+    } finally {
+      snapRunning = false
+      if (snapDirty) snapshotSoon()
+    }
+  }
+  new MutationObserver(snapshotSoon).observe(document.body, { subtree: true, childList: true, characterData: true })
 
   // ---- commands -------------------------------------------------------------------------------
   async function waitFor(fn, ms) {
@@ -331,13 +352,19 @@
 
   const COMMANDS = { send, open: async item => { await openChat(item.chatId); return {} }, history }
 
-  let busy = false
-  async function pollOutbox() {
-    if (busy) return
-    busy = true
-    try {
-      const r = await bg({ type: 'outbox' })
-      for (const item of r?.ok ? r.data.items : []) {
+  // Long-poll loop: each request waits up to 25s on the bridge, so commands start right away even
+  // when this tab is in the background. Only the retry delay after an error uses a timer.
+  async function pollLoop() {
+    for (;;) {
+      const r = await bg({ type: 'outbox', wait: 25 })
+      if (!r?.ok) { await sleep(3000); continue }
+      await runItems(r.data.items)
+    }
+  }
+
+  async function runItems(items) {
+    {
+      for (const item of items) {
         try {
           const run = COMMANDS[item.kind]
           if (!run) throw new Error(`Unknown command ${item.kind}; update the extension.`)
@@ -347,12 +374,10 @@
           await bg({ type: 'done', id: item.id, ok: false, error: String(err.message ?? err) })
         }
       }
-    } finally {
-      busy = false
     }
   }
 
-  setInterval(pollOutbox, 1500)
+  pollLoop()
   setTimeout(() => pushSnapshot(true), 1500)
   // Resend a full snapshot now and then so the bridge recovers after it restarts.
   setInterval(() => pushSnapshot(true), 60_000)

@@ -59,7 +59,9 @@ export class Bridge {
   #outbox = new Map<string, OutboxItem>()
   #listeners = new Set<(ev: TeamsEvent) => void>()
   #server: Server | undefined
-  status = { startedAt: Date.now(), lastPoll: 0, lastIngest: 0, diag: undefined as TabDiag | undefined }
+  status = { startedAt: Date.now(), lastPoll: 0, lastIngest: 0, waiting: 0, diag: undefined as TabDiag | undefined }
+  // Long-poll waiters from Teams tabs; woken when a command is queued.
+  #waiters = new Set<() => void>()
 
   constructor(cfg: Config, store: Store) {
     this.#cfg = cfg
@@ -151,6 +153,7 @@ export class Bridge {
           : 'No Teams tab picked the command up. Is a teams.live.com tab open with the teams-sync extension enabled? (teams_status shows details)' })
       }, COMMAND_TIMEOUT[kind])
       this.#outbox.set(id, { id, kind, chatId, chatName: chat.name, payload, createdAt: Date.now(), done: r => { clearTimeout(timer); resolve(r) } })
+      for (const wake of this.#waiters) wake()
     })
   }
 
@@ -216,8 +219,25 @@ export class Bridge {
     }
     if (route === 'POST /file') return json(res, 200, { file: this.saveFile(await readJson(req) as any) })
     if (route === 'GET /outbox') {
+      // ?wait=N holds the request up to N seconds until a command arrives. Background tabs get
+      // their timers throttled by Chrome, but a pending request answers as soon as work exists.
       this.status.lastPoll = Date.now()
-      return json(res, 200, { items: this.#pending() })
+      let items = this.#pending()
+      const wait = Math.min(Number(url.searchParams.get('wait') ?? 0), 25) * 1000
+      if (!items.length && wait > 0) {
+        this.status.waiting++
+        await new Promise<void>(resolve => {
+          const wake = () => { clearTimeout(t); this.#waiters.delete(wake); resolve() }
+          const t = setTimeout(wake, wait)
+          this.#waiters.add(wake)
+          res.once('close', wake) // client went away
+        })
+        this.status.waiting--
+        this.status.lastPoll = Date.now()
+        items = res.destroyed ? [] : this.#pending()
+      }
+      if (res.destroyed) return
+      return json(res, 200, { items })
     }
     const done = /^POST \/outbox\/([\w-]+)$/.exec(route)
     if (done) {
