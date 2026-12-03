@@ -105,9 +105,11 @@ export class Bridge {
         m.attachments?.forEach((a, index) => {
           if (a.kind === 'image' && !a.file && a.url) need.push({ chatId: chat.chatId, id: m.id, index, url: a.url })
         })
-        const change = this.#store.record(chat.chatId, m)
+        const upgrade = !!prev?.legacy
+        const change = this.#store.record(chat.chatId, m, { upgrade })
         if (!change) continue
         changes++
+        if (upgrade) continue
         // First sight of a chat = history already on screen; mirror it but don't push it.
         if (isNew) continue
         this.#emit({ type: 'message', change, chatId: chat.chatId, chatName: state.name, chatType: state.chatType, file: this.#store.mdPath(chat.chatId), at: new Date().toISOString(), msg: m })

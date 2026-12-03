@@ -17,6 +17,7 @@ export type StoredMessage = {
   attachments?: { kind: 'image' | 'file'; name: string; url?: string; file?: string }[] // file = path relative to the chat dir
   edited?: boolean
   deleted?: boolean
+  legacy?: boolean // read from a v0.1 line; the first fresh copy replaces it silently
 }
 
 export type ChatState = {
@@ -79,7 +80,7 @@ function fromLine(line: string, meId?: string): StoredMessage | undefined {
   return {
     id: o.id, time: o.createdDateTime, sender: fromMe ? 'me' : user?.displayName ?? o.from?.application?.displayName ?? 'system',
     senderId: user?.id, fromMe, text: o.body?.contentType === 'html' ? htmlToText(content) : String(content).trim(),
-    deleted: !!o.deletedDateTime || undefined,
+    deleted: !!o.deletedDateTime || undefined, legacy: true,
   }
 }
 
@@ -176,13 +177,14 @@ export class Store {
   }
 
   // Stores the message if it is new or changed; returns what changed.
-  record(chatId: string, m: StoredMessage): 'new' | 'edited' | 'deleted' | undefined {
+  // `upgrade`: replacing a legacy copy of the same message, which is not a user edit.
+  record(chatId: string, m: StoredMessage, opts: { upgrade?: boolean } = {}): 'new' | 'edited' | 'deleted' | undefined {
     const c = this.state.chats[chatId]!
     const version = messageVersion(m)
     const prev = c.seen[m.id]
     if (prev === version) return undefined
     const change = m.deleted ? 'deleted' : prev ? 'edited' : 'new'
-    if (change === 'edited') m = { ...m, edited: true }
+    if (change === 'edited' && !opts.upgrade) m = { ...m, edited: true }
 
     c.seen[m.id] = version
     const ids = Object.keys(c.seen)
