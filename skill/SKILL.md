@@ -1,6 +1,6 @@
 ---
 name: teams-sync
-description: Read, watch and answer Microsoft Teams chats (personal Teams on teams.live.com, or work Teams via Graph) through the teams-sync MCP server — list chats, switch group, read or search old messages, load history, check unread, wait for new messages, and send replies (quote-reply, images) after the user approves. Also installs, diagnoses and updates teams-sync on a machine. Use when the user mentions Teams/Microsoft Teams messages, a Teams group or chat by name, "tin nhắn Teams", "đọc group", "đổi group", "có tin mới không", "theo dõi Teams", "nhắn vào Teams", "trả lời trong Teams", a <channel source="teams"> event, or a teams_* tool error.
+description: Read, watch and answer Microsoft Teams chats (personal Teams on teams.live.com, or work Teams via Graph) through the teams-sync MCP server — list chats, switch group, read or search old messages, load history, check unread, wait for new messages, and send replies (quote-reply, images) after the user approves. Also installs, diagnoses and updates teams-sync on a machine. Use when the user mentions Teams/Microsoft Teams messages, a Teams group or chat by name, "tin nhắn Teams", "đọc group", "đổi group", "có tin mới không", "theo dõi Teams", "nhắn vào Teams", "trả lời trong Teams", a Teams channel event pushed into the session, or a teams_* tool error.
 ---
 
 # teams-sync
