@@ -285,10 +285,18 @@
         throw new Error(`Typing into the message box failed (box shows: ${editorText(ed).slice(0, 80)}).`)
       }
     }
-    const btn = await waitFor(() => { const b = document.querySelector(S.sendButton); return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b }, 5000)
-    if (!btn) throw new Error('Send button not available.')
-    btn.click()
-    const sent = await waitFor(() => scrapeMessages().find(m => m.fromMe && !before.has(m.id)
+    await sleep(700)
+    const isSent = m => m.fromMe && !before.has(m.id)
+    const draftLeft = () => editorText(document.querySelector(S.editor) ?? ed) || document.querySelector(S.fileWellItem)
+    // Teams sometimes ignores a click that lands right after a paste/upload; click again only
+    // while the draft is still there and nothing new of ours has appeared (no double send).
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const btn = await waitFor(() => { const b = document.querySelector(S.sendButton); return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b }, 5000)
+      if (!btn) throw new Error('Send button not available.')
+      btn.click()
+      if (await waitFor(() => !draftLeft() || scrapeMessages().some(isSent), 4000)) break
+    }
+    const sent = await waitFor(() => scrapeMessages().find(m => isSent(m)
       && (!text || norm(m.text) === norm(text))
       && (!images.length || (m.attachments ?? []).length >= images.length)
       && (!replyTo || !!m.quote)), 30000)

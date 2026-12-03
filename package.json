@@ -1,12 +1,13 @@
 {
   "name": "teams-sync",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "directories": {
     "test": "test"
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "skill:zip": "rm -rf dist && mkdir -p dist/teams-sync && cp skill/SKILL.md dist/teams-sync/ && cd dist && zip -qr teams-sync-skill.zip teams-sync && echo dist/teams-sync-skill.zip"
   },
   "type": "module",
   "private": true,
@@ -24,5 +25,6 @@
   },
   "engines": {
     "node": ">=23.6"
-  }
+  },
+  "license": "MIT"
 }

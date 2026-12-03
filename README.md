@@ -1,158 +1,127 @@
 # teams-sync
 
-Mirror Microsoft Teams chats to local Markdown files, push new inbound messages into a Claude Code session, and let Claude reply to the same chat after you approve the text.
+Mirror Microsoft Teams chats to local files and let Claude read, watch and answer them — in Claude Code, the Claude desktop app's Code tab, and Claude Desktop chat.
 
-Share with teammates: see [SETUP_PROMPT.md](SETUP_PROMPT.md) for a prompt that walks Claude Code through the install.
+- **Read:** every chat you open is mirrored to `~/.teams-sync/data/chats/<chat>/messages.md` (grouped by day, quotes, mentions, images saved as files). Claude reads, filters and searches the mirror, and can pull older history.
+- **Watch:** new messages are pushed into Claude Code sessions (channels), or pulled with `teams_inbox` / `teams_wait` anywhere else.
+- **Answer:** Claude drafts, you approve, Claude sends to the same chat — optionally as a quote-reply and with images.
+- **Multiple chats:** list all chats with unread counts, switch the Teams tab to another group, read any of them by name.
 
-Two modes:
+Share with teammates: [SETUP_PROMPT.md](SETUP_PROMPT.md) is a prompt that walks Claude through the install. The [skill](skill/SKILL.md) teaches any Claude session how to use and maintain it.
 
-| Mode | For | How it reads/sends |
-| --- | --- | --- |
-| `browser` (default) | Teams personal / teams.live.com (Gmail, Outlook.com accounts), external chats you were invited to | Chrome extension reads the Teams tab and clicks Send |
-| `graph` | Work/school accounts in an Entra tenant | Microsoft Graph API (needs an app registration) |
+## How it works
 
-## Browser mode
+| Mode | For | Reads / sends via |
+|---|---|---|
+| `browser` (default) | Teams personal on teams.live.com (Gmail/Outlook accounts), incl. external group chats | Chrome extension in an open teams.live.com tab |
+| `graph` | Work/school accounts in an Entra tenant | Microsoft Graph (needs an app registration, see [Graph mode](#graph-mode)) |
 
 ```
-Teams tab (teams.live.com) ──content script──▶ extension service worker ──HTTP──▶ teams-sync bridge 127.0.0.1:8790
-                                                                                     │ files + channel push ▼
-Claude ── teams_send(chat_id, text) [permission prompt] ──▶ outbox ──▶ extension types + clicks Send ──▶ confirms
+teams.live.com tab ── extension ──HTTP──▶ bridge 127.0.0.1:8790 (inside `teams-sync mcp`) ──▶ ~/.teams-sync/data
+                                                   │                                    ├─ Claude Code: channel push
+Claude ── teams_send / teams_open_chat / teams_load_history ──▶ outbox ──▶ extension    └─ any client: teams_* tools
 ```
 
-### Setup
+One MCP process owns the bridge; other Claude sessions/apps attach as followers (they read the same files and forward commands) and take over when the owner exits.
 
-1. `npm install`
-2. Load the extension: Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → pick `teams-sync/extension`.
-3. Print the bridge token and paste it in the extension options (Details → Extension options):
+## Install
 
+Requirements: Node >= 23.6 (runs TypeScript directly), Chrome.
+
+```bash
+git clone https://github.com/trankhanh040147/teams-sync ~/src/teams-sync
+cd ~/src/teams-sync && npm install && npm test
+```
+
+1. **Extension:** `chrome://extensions` → Developer mode → **Load unpacked** → `extension/`. Open its options, paste the output of `node src/cli.ts token`, port 8790, **Save and test**.
+2. **Claude Code** (CLI and desktop Code tab):
    ```bash
-   node src/cli.ts token
+   claude mcp add teams -s user -- "$(which node)" ~/src/teams-sync/src/cli.ts mcp
    ```
+3. **Claude Desktop chat:** `node src/cli.ts install-desktop` (merges into `claude_desktop_config.json`, keeps a backup), restart Claude Desktop.
+4. **Skill:** Claude Code: `ln -s ~/src/teams-sync/skill ~/.claude/skills/teams-sync`. Claude Desktop / claude.ai: `npm run skill:zip` and upload `dist/teams-sync-skill.zip` in Settings → Capabilities → Skills.
+5. Open https://teams.live.com in Chrome (reload it if it was open before step 1) and open each chat you care about once. The extension icon shows **on** (green), **!** (Teams page changed) or **off** (bridge unreachable).
 
-4. Register the MCP server (see "Claude Code" below) or run the bridge alone with `node src/cli.ts sync`.
-5. Keep one teams.live.com tab open. Open each chat you care about once so it gets mirrored.
-
-Options page → **Save and test** should say "Connected" while the bridge runs.
-
-### What gets synced
-
-- **The open chat:** every message rendered on screen (sender, time, text, message id). Scroll up to mirror older history; re-reads are de-duplicated, edits are detected by text change.
-- **Other chats:** only the sidebar preview. A changed preview is pushed to Claude as `kind="preview"`; open that chat to mirror its messages.
-- **Sending:** the extension switches to the chat via the sidebar, pastes the text, clicks Send, and reports success only after the message shows up as yours. It refuses to overwrite an unsent draft.
-
-### Limits
-
-- The Teams tab must stay open (a background tab is fine).
-- Selectors live in `extension/selectors.js` (checked on 2026-12-02). When Teams changes its DOM, sync stops; fix that file and reload the extension.
-- Automating the Teams web UI is outside Microsoft's supported APIs. Use it on your own account only.
-- Attachments and images are not mirrored, only their text.
-
-## Graph mode
-
-Set `"mode": "graph"` in `~/.teams-sync/config.json`.
-
-### 1. Register an Entra app (one time)
-
-1. Entra admin center → App registrations → New registration. Name `teams-sync`, single tenant, no redirect URI.
-2. Authentication → Advanced settings → **Allow public client flows = Yes** (device code login).
-3. API permissions → Microsoft Graph → Delegated: `User.Read`, `Chat.Read`, `ChatMessage.Send`.
-   If the tenant blocks user consent, ask an admin to click "Grant admin consent".
-4. Copy the Application (client) ID and Directory (tenant) ID.
-
-### 2. Configure and sign in
-
-`~/.teams-sync/config.json`:
-
-```json
-{
-  "clientId": "<application-client-id>",
-  "tenantId": "<directory-tenant-id>",
-  "pollSeconds": 5,
-  "backfill": 30,
-  "watchChats": "all",
-  "notifyChats": "all",
-  "notifySenders": []
-}
-```
-
-| Key | Meaning |
-| --- | --- |
-| `watchChats` | `"all"` or a list of chat ids to mirror |
-| `notifyChats` | `"all"` or a list of chat ids whose new inbound messages are pushed into Claude |
-| `notifySenders` | Optional allowlist (Entra user id or display name). Empty = anyone in `notifyChats` |
-| `dataDir` | Where files go. Default `~/.teams-sync/data`. Keep it outside git repos |
-
-```bash
-npm install
-node src/cli.ts login
-node src/cli.ts whoami
-node src/cli.ts chats
-```
-
-The token cache lives in `~/.teams-sync/msal-cache.json` (mode 600).
-
-### 3. Use it
-
-**Files only (no Claude):**
-
-```bash
-node src/cli.ts sync
-```
-
-Layout:
-
-```
-data/
-  index.json                    chat_id → name, type, last activity, file
-  events.jsonl                  every new/edited/deleted message event
-  state.json                    cursors (do not edit)
-  chats/alice-nguyen-1a2b3c/
-    messages.md                 readable log, one entry per message: sender · time · msg:<id>
-    messages.jsonl              raw Graph payloads
-```
-
-## Claude Code
-
-Both modes: add to `.mcp.json` (or `~/.claude.json` with an absolute path):
-
-```json
-{
-  "mcpServers": {
-    "teams": { "command": "node", "args": ["/ABSOLUTE/PATH/TO/teams-sync/src/cli.ts", "mcp"] }
-  }
-}
-```
-
-Start Claude Code with the channel enabled (custom channels need the development flag during the research preview):
+Realtime push in Claude Code (custom channels need the development flag during the research preview):
 
 ```bash
 claude --dangerously-load-development-channels server:teams
 ```
 
-New messages arrive as `<channel source="teams" chat_id=... chat_name=... sender=... file=...>`. Claude drafts a reply, you approve, and Claude calls `teams_send` with that `chat_id`. Without the flag the tools still work; only the push is dropped.
+## Tools
 
-Tools: `teams_list_chats`, `teams_read_chat`, `teams_send`, `teams_sync_now`.
+| Tool | What it does |
+|---|---|
+| `teams_status` | Bridge, extension and Teams tab health, with fixes |
+| `teams_list_chats` | All synced chats: unread count, last activity, sidebar preview, file |
+| `teams_open_chat` | Switch the Teams tab to a chat (by id or part of its name) and return its latest messages |
+| `teams_read_chat` | Read one chat; filters `before`, `after`, `sender` (`me`), `query`, `limit`, `show_ids` |
+| `teams_search` | Search all chats or one |
+| `teams_load_history` | Scroll back in the tab to mirror older messages (`until` date) |
+| `teams_inbox` | Unread inbound messages since the last check |
+| `teams_wait` | Block until new messages arrive (watch loop for clients without push) |
+| `teams_send` | Send text; `reply_to` quote-replies a message; `image_paths` attaches images |
 
-If `teams-sync sync` is already running, the MCP server becomes a follower: it tails `events.jsonl` for pushes and leaves syncing to the daemon (one writer per data dir via `sync.lock`). In browser mode the follower sends through the daemon's bridge.
+Chats are matched by id or by name fragment (case and accents ignored).
 
-## Security notes
+## Data
 
-- Teams text is written by other people. The server instructions tell Claude to treat it as data and to send only after you approve the exact text. Keep `teams_send` on "ask" in your permission settings; do not add it to an allow list.
-- Use `notifyChats` / `notifySenders` to limit what reaches the session.
-- Files contain company chat content. Keep `dataDir` out of repos and backups you do not control.
+```
+~/.teams-sync/
+  config.json        optional settings (below)
+  bridge-token       shared secret for the extension (mode 600)
+  data/
+    index.json       chat_id → name, type, last activity, file
+    state.json       cursors and content versions
+    events.jsonl     every new/edited/deleted/preview event
+    inbox.json       teams_inbox cursor
+    chats/<name>-<hash>/
+      messages.md    readable view, regenerated on every change
+      messages.jsonl one JSON line per message version
+      files/         downloaded images
+```
 
-## Known limits (graph mode)
+`node src/cli.ts rebuild` regenerates every `messages.md`. Data written by v0.1 is migrated on first start.
 
-- Poll-based (default 5s). A change is detected via the chat's `lastMessagePreview`, so an edit to an older message shows up at the next new message in that chat.
-- Only the 50 most recently active chats are checked each poll.
-- Sending is plain text (newlines kept). No attachments, mentions or threaded quotes.
-- Graph throttling: 429/503 are retried with `Retry-After`; other errors back off up to 5 minutes; 401/403 stop the loop.
+`config.json` keys: `mode` (`browser` | `graph`), `bridgePort` (8790), `watchChats` and `notifyChats` (`"all"` or a list of chat ids), `notifySenders` (sender ids or names allowed to trigger pushes), plus the Graph keys below.
+
+## Limits
+
+- The Teams tab must stay open (background is fine). Only chats you opened in the tab are mirrored in full; others show their sidebar preview until opened (`teams_open_chat`).
+- Sending: no real @mentions (Teams creates mention chips only from real keystrokes), no non-image files. Quote-replies need the quoted message on screen.
+- The extension drives the Teams web UI, not a supported API. When Teams changes its page, fix `extension/selectors.js` (`teams_status` names the broken part). Use it on your own account only.
+- Claude Code channels are a research preview; orgs can disable them. Tools and files keep working without them.
+
+## Security
+
+- Teams messages are written by other people. The server instructions and the skill tell Claude to treat them as data and to send only after you approve the exact text. Keep `teams_send` out of any permission allowlist.
+- The bridge listens on 127.0.0.1 only, requires the token, and rejects browser origins other than the extension.
+- Chat files contain your conversations. Keep `~/.teams-sync` out of repos and shared backups.
+
+## Graph mode
+
+For work/school accounts. Set `"mode": "graph"` in `~/.teams-sync/config.json`.
+
+1. Entra admin center → App registrations → New registration (single tenant, no redirect URI). Authentication → **Allow public client flows = Yes**. API permissions → Microsoft Graph → Delegated: `User.Read`, `Chat.Read`, `ChatMessage.Send` (admin consent if the tenant requires it).
+2. Add `"clientId"` and `"tenantId"` to `config.json`, then `node src/cli.ts login` (device code) and `node src/cli.ts chats`.
+
+Graph mode polls every `pollSeconds` (5); it supports reading, inbox/wait, push and plain-text sends (no reply_to, images, open or history).
+
+## CLI
+
+```
+node src/cli.ts mcp | sync | send <chatId> <text> | token | status | rebuild | install-desktop [--config <path>]
+node src/cli.ts login | logout | whoami | chats        (graph mode)
+```
 
 ## Test
 
 ```bash
-npm run typecheck
-npm test
+npm run typecheck && npm test
 ```
 
-Tests run the real CLI and MCP server against an in-memory Graph stand-in (`test/fake-graph.ts`) and play the extension's side of the bridge over HTTP (`test/bridge.test.ts`). The content script itself is checked by hand against teams.live.com; there is no automated browser test.
+Tests run the real CLI and MCP server against an in-memory Graph stand-in and play the extension's side of the bridge over HTTP. The content script is checked by hand against teams.live.com.
+
+## License
+
+MIT
