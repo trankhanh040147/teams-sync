@@ -179,6 +179,7 @@
     if (chat && !document.querySelector(S.viewport)) problems.push('message list not found')
     if (chat && !messages.length && document.querySelector('[data-tid="chat-pane-item"] [data-mid]')) problems.push('messages are on screen but none could be read')
     if (chat && !document.querySelector(S.editor)) problems.push('message box not found')
+    if (!document.documentElement.hasAttribute('data-teams-sync-hook')) problems.push('page hook not loaded (mentions and image upload need it): reload the Teams tab')
     return { url: location.href, tab: TAB, visible: !document.hidden, openChatId: chat?.chatId ?? null, messagesOnScreen: messages.length, problems, version: VERSION }
   }
 
@@ -339,16 +340,21 @@
 
   // Asks page-hook.js (page world, sees the editor object) to write the message into the editor.
   // The hook answers synchronously inside dispatchEvent.
+  // Request and answer travel as DOM attributes (both worlds see the DOM; event.detail does not cross).
   function composeViaHook(segments) {
+    const root = document.documentElement
+    if (!root.hasAttribute('data-teams-sync-hook')) return { ok: false, error: 'page hook not loaded (reload the Teams tab)' }
     const id = crypto.randomUUID()
-    let answer = { ok: false, error: 'page hook not loaded (reload the Teams tab)' }
-    const onDone = e => {
-      try { const d = JSON.parse(e.detail); if (d.id === id) answer = d } catch {}
-    }
-    document.addEventListener('teams-sync-compose-done', onDone)
-    document.dispatchEvent(new CustomEvent('teams-sync-compose', { detail: JSON.stringify({ id, segments }) }))
-    document.removeEventListener('teams-sync-compose-done', onDone)
-    return answer
+    root.removeAttribute('data-teams-sync-compose-result')
+    root.setAttribute('data-teams-sync-compose', JSON.stringify({ id, segments }))
+    document.dispatchEvent(new Event('teams-sync-compose'))
+    root.removeAttribute('data-teams-sync-compose')
+    try {
+      const d = JSON.parse(root.getAttribute('data-teams-sync-compose-result') || '')
+      root.removeAttribute('data-teams-sync-compose-result')
+      if (d.id === id) return d
+    } catch {}
+    return { ok: false, error: 'page hook did not answer' }
   }
 
   function paste(ed, data) {

@@ -24,11 +24,16 @@
 // @mentions (the same elements Teams creates when you pick someone from the @ list, so the
 // person gets notified). No typing, paste or window focus involved. The content script asks
 // with a 'teams-sync-compose' event and gets the answer as 'teams-sync-compose-done'.
+// Data goes through DOM attributes, not CustomEvent.detail: Chrome does not carry detail across the
+// content script's isolated world and this page world (it arrives as null).
 (() => {
-  const reply = (id, ok, error) => document.dispatchEvent(new CustomEvent('teams-sync-compose-done', { detail: JSON.stringify({ id, ok, error }) }))
-  document.addEventListener('teams-sync-compose', e => {
+  const root = document.documentElement
+  root.setAttribute('data-teams-sync-hook', '1') // lets the content script report that the hook is loaded
+  const reply = (id, ok, error) => root.setAttribute('data-teams-sync-compose-result', JSON.stringify({ id, ok, error }))
+  document.addEventListener('teams-sync-compose', () => {
     let req
-    try { req = JSON.parse(e.detail) } catch { return }
+    try { req = JSON.parse(root.getAttribute('data-teams-sync-compose') || '') } catch { return }
+    root.removeAttribute('data-teams-sync-compose')
     try {
       const ed = document.querySelector('[data-tid="ckeditor"][contenteditable="true"]')
       const editor = ed && ed.ckeditorInstance
