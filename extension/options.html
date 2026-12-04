@@ -15,6 +15,7 @@
 <label for="token">Bridge token</label>
 <input id="token" type="password" autocomplete="off">
 <label><input id="autoOpen" type="checkbox" checked style="width:auto"> Open a pinned Teams tab automatically when none is open (while a Claude app with teams-sync is running)</label>
+<label><input id="allowFront" type="checkbox" style="width:auto"> Bring Teams to the front when a step needs it (quote-reply or history while the Teams window is minimized/covered). Off: teams-sync never switches tabs or pulls Chrome over your work.</label>
 <p style="color:#666">The extension also reloads a Teams tab that stopped syncing (after an extension update, or when Chrome discarded or froze it).</p>
 <button id="save">Save and test</button>
 <div id="status"></div>

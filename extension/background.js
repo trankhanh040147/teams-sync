@@ -44,6 +44,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       // Brings the calling Teams tab to the front (Teams only processes pasted images in a visible tab).
       case 'front': {
         if (tabId === undefined) throw new Error('no tab')
+        // Only when you allowed it in the options: it moves Chrome over whatever you are doing.
+        const { allowFront = false } = await chrome.storage.local.get('allowFront')
+        if (!allowFront) throw new Error('bringing Teams to the front is disabled in the options')
         const tab = await chrome.tabs.update(tabId, { active: true })
         await chrome.windows.update(tab.windowId, { focused: true })
         return true

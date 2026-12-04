@@ -279,21 +279,30 @@
     requestAnimationFrame(() => { done = true; resolve(true) })
     sleep(1000).then(() => { if (!done) { done = true; resolve(false) } })
   })
-  async function ensureRendering() {
+  // Some steps need Teams to paint (the Reply menu, scrolling history). Chrome stops painting a tab
+  // that is minimized or fully covered. By default we never pull Chrome to the front (it would
+  // interrupt whatever you are doing); the step fails with an explanation instead. The option
+  // "Bring Teams to the front when a step needs it" restores the old behaviour.
+  async function ensureRendering(what = 'this step') {
     if (await framesRun()) return
-    await bg({ type: 'front' })
-    for (let i = 0; i < 3; i++) if (await framesRun()) return
-    throw new Error('The Teams tab is not rendering (Chrome pauses tabs you cannot see). Bring the Teams window to the front and retry.')
+    const { allowFront = false } = await chrome.storage.local.get('allowFront').catch(() => ({}))
+    if (allowFront) {
+      await bg({ type: 'front' })
+      for (let i = 0; i < 3; i++) if (await framesRun()) return
+    }
+    throw new Error(`Teams is not drawing the page right now (its Chrome window is minimized or fully covered), and ${what} needs it. teams-sync does not pull Chrome to the front by itself: keep the Teams window visible somewhere (it does not need focus), or enable "Bring Teams to the front when a step needs it" in the extension options, then retry.`)
   }
 
   async function openChat(chatId) {
     if (currentChat()?.chatId === chatId && document.querySelector(S.editor)) return
-    await ensureRendering()
     const title = document.getElementById(S.sidebarTitlePrefix + chatId)
     if (!title) throw new Error('Chat is not in the Teams sidebar. Scroll the chat list in the Teams tab (or search it there) and open it once.')
+    const switched = () => currentChat()?.chatId === chatId && document.querySelector(S.editor)
     title.closest(S.sidebarItem)?.click()
-    if (!await waitFor(() => currentChat()?.chatId === chatId && document.querySelector(S.editor), 10000)) {
-      throw new Error('Teams did not switch to the chat within 10s.')
+    if (!await waitFor(switched, 10000)) {
+      await ensureRendering('switching to another chat')
+      title.closest(S.sidebarItem)?.click()
+      if (!await waitFor(switched, 10000)) throw new Error('Teams did not switch to the chat within 10s.')
     }
     await waitFor(() => document.querySelector(S.message), 5000)
     await sleep(800)
@@ -432,14 +441,14 @@
     setLeftover(item.chatId, sig) // anything in the box from here on is ours until it is sent
     try {
       // The Reply menu and quote card are rendered by Teams: they need a tab that renders.
-      if (replyTo) { await ensureRendering(); await startQuotedReply(replyTo) }
+      if (replyTo) { await ensureRendering('quote-reply'); await startQuotedReply(replyTo) }
       ed = document.querySelector(S.editor)
       const before = new Set([...document.querySelectorAll(S.message)].map(m => m.getAttribute('data-mid')))
       if (files.length) {
         const enough = () => document.querySelectorAll(S.fileWellItem).length >= files.length
         let viaPicker = await attachViaPicker(files)
         if (!viaPicker) {
-          await ensureRendering()
+          await ensureRendering('attaching images by paste')
           ed = document.querySelector(S.editor) ?? ed
           ed.focus()
           paste(ed, files)
@@ -496,7 +505,7 @@
   async function history(item) {
     const { until, maxScrolls = 40 } = item.payload ?? {}
     await openChat(item.chatId)
-    await ensureRendering()
+    await ensureRendering('loading older messages')
     const vp = document.querySelector(S.viewport)
     if (!vp) throw new Error('Message list not found.')
     const oldest = () => scrapeMessages()[0]?.time
