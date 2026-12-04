@@ -58,7 +58,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'inject-hook': {
         if (tabId === undefined) throw new Error('no tab')
         await chrome.scripting.executeScript({ target: { tabId }, files: ['page-hook.js'], world: 'MAIN', injectImmediately: true })
-        return true
+        // Report what the page world sees, to tell "not injected" from "injected but unreachable".
+        const [probe] = await chrome.scripting.executeScript({
+          target: { tabId }, world: 'MAIN',
+          func: () => ({ seen: !!window.__teamsSyncComposeHook, marker: document.documentElement.getAttribute('data-teams-sync-pong'), world: 'main' }),
+        })
+        return probe?.result ?? null
       }
       case 'progress': return call(`/outbox/${msg.id}/progress`, {})
       case 'done': return call(`/outbox/${msg.id}`, { ok: msg.ok, error: msg.error, data: msg.data })

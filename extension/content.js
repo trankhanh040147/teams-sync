@@ -351,17 +351,21 @@
     root.removeAttribute('data-teams-sync-pong')
     return ok
   }
+  let hookProblem = ''
   async function ensureHook() {
     if (hookAlive()) return true
     const r = await bg({ type: 'inject-hook' })
-    if (!r?.ok) log('hook injection failed', r?.error)
-    return hookAlive()
+    const alive = hookAlive()
+    hookProblem = alive ? '' : r?.ok
+      ? `injected, but no answer (world=${r.data?.world ?? '?'}, marker=${r.data?.marker ?? '?'}, pageSeesHook=${r.data?.seen ?? '?'})`
+      : `injection failed: ${r?.error ?? 'no reply from the service worker'}`
+    return alive
   }
 
   // Request and answer travel as DOM attributes (both worlds see the DOM; event.detail does not cross).
   async function composeViaHook(segments) {
     const root = document.documentElement
-    if (!await ensureHook()) return { ok: false, error: 'the page hook could not be loaded into the Teams tab' }
+    if (!await ensureHook()) return { ok: false, error: `the page hook could not be loaded into the Teams tab (${hookProblem})` }
     const id = crypto.randomUUID()
     root.removeAttribute('data-teams-sync-compose-result')
     root.setAttribute('data-teams-sync-compose', JSON.stringify({ id, segments }))
