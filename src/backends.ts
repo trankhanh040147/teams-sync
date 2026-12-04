@@ -119,7 +119,11 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
           : 'No Teams tab is connected and the extension watchdog is not reporting. Open Chrome with the teams-sync extension (0.3+) enabled and check the token in the extension options.')
       }
       if (tabs.length > 1) warn.push(`${tabs.length} Teams tabs are open. Each one mirrors what it shows; close the extra ones so status and commands refer to one tab.`)
-      for (const p of d?.problems ?? []) warn.push(`Teams page: ${p}. The Teams web UI may have changed; update extension/selectors.js.`)
+      for (const p of d?.problems ?? []) {
+        if (/notifications are not allowed/.test(p)) warn.push(`Chrome freezes the Teams tab in the background (JavaScript stops: no sync, no sending) unless teams.live.com may show notifications. Fix once: in the Teams tab click the icon left of the address → Notifications → Allow (current: ${d?.notify ?? '?'}). Until then the extension reloads a frozen tab, which adds delays.`)
+        else if (/page hook not answering/.test(p)) warn.push(`Teams page: ${p}.`)
+        else warn.push(`Teams page: ${p}. The Teams web UI may have changed; update extension/selectors.js.`)
+      }
       out.push(warn.length ? `warnings:\n- ${warn.join('\n- ')}` : 'warnings: none')
       return out
     },

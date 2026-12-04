@@ -92,7 +92,10 @@ test('browser bridge: ingest, push, send round-trip through the outbox', async (
     const item = await until(async () => (await (await ext('/outbox')).json()).items[0])
     assert.equal(item.kind, 'send')
     assert.equal(item.chatId, CHAT)
-    assert.deepEqual(item.payload, { text: 'Ok để anh xem', segments: [{ text: 'Ok để anh xem' }], replyTo: '2', images: [], recent: [{ text: 'Ok để anh xem', images: 0, quote: true }] })
+    const { startedAt, attempt, ...rest } = item.payload
+    assert.deepEqual(rest, { text: 'Ok để anh xem', segments: [{ text: 'Ok để anh xem' }], replyTo: '2', images: [], recent: [{ text: 'Ok để anh xem', images: 0, quote: true }] })
+    assert.equal(attempt, 1)
+    assert.ok(startedAt > 0)
     assert.deepEqual((await (await ext('/outbox')).json()).items, [], 'claimed items are not handed out twice')
     await ext(`/outbox/${item.id}`, { ok: true, data: { messageId: '3' } })
     const res: any = await sending

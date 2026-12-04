@@ -180,7 +180,10 @@
     if (chat && !messages.length && document.querySelector('[data-tid="chat-pane-item"] [data-mid]')) problems.push('messages are on screen but none could be read')
     if (chat && !document.querySelector(S.editor)) problems.push('message box not found')
     if (!hookAlive()) problems.push('page hook not answering (it is injected on the next send; if this stays, reload the Teams tab)')
-    return { url: location.href, tab: TAB, visible: !document.hidden, openChatId: chat?.chatId ?? null, messagesOnScreen: messages.length, problems, version: VERSION }
+    // Chrome freezes background tabs (JavaScript stops) unless the site may show notifications.
+    const notify = typeof Notification === 'undefined' ? 'unknown' : Notification.permission
+    if (notify !== 'granted') problems.push(`notifications are not allowed for teams.live.com (${notify}), so Chrome may freeze this tab in the background`)
+    return { url: location.href, tab: TAB, visible: !document.hidden, notify, openChatId: chat?.chatId ?? null, messagesOnScreen: messages.length, problems, version: VERSION }
   }
 
   // ---- snapshots ------------------------------------------------------------------------------
@@ -475,8 +478,15 @@
   }
 
   async function send(item) {
-    const { text = '', segments = [], replyTo, images = [], recent = [] } = item.payload ?? {}
+    const { text = '', segments = [], replyTo, images = [], recent = [], startedAt = 0, attempt = 1 } = item.payload ?? {}
     await openChat(item.chatId)
+    // A retry after the tab was frozen or reloaded mid-send: if the message already went out, done.
+    if (attempt > 1) {
+      await sleep(1500)
+      const already = scrapeMessages().find(m => m.fromMe && Date.parse(m.time) >= startedAt - 5000
+        && (!text || norm(m.text) === norm(text)) && (m.attachments ?? []).length >= images.length)
+      if (already) return { messageId: already.id, alreadySent: true }
+    }
     let ed = document.querySelector(S.editor)
     if (!ed) throw new Error('Message box not found.')
     const existing = draftOf(ed)

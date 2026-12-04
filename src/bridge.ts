@@ -19,6 +19,7 @@ export type IngestChat = {
 }
 export type TabDiag = {
   url?: string
+  notify?: string
   tab?: string
   visible?: boolean
   openChatId?: string | null
@@ -42,6 +43,8 @@ type OutboxItem = {
   claimedAt?: number
   done: (r: CommandResult) => void
   extend: () => void
+  lastProgress?: number
+  claims: number
 }
 
 // Code version of this process, and the version now on disk: they differ after an update until the
@@ -53,8 +56,10 @@ export const CODE_VERSION = readVersion()
 const EXT_MANIFEST = new URL('../extension/manifest.json', import.meta.url)
 const extensionOnDisk = () => { try { return JSON.parse(readFileSync(EXT_MANIFEST, 'utf8')).version as string } catch { return undefined } }
 
+const T = Number(process.env.TEAMS_SYNC_COMMAND_TIMEOUT_MS) || 0 // tests only
 // A working tab reports progress at least this often; each report pushes the deadline out.
-const PROGRESS_GRACE_MS = 45_000
+const PROGRESS_GRACE_MS = T || 45_000
+const MAX_CLAIMS = 3
 const COMMAND_MAX_MS = 10 * 60_000
 const ATTEMPT_TTL_MS = 48 * 3600_000
 
@@ -73,7 +78,7 @@ export function bridgeToken(cfg: Config): string {
   return readFileSync(file, 'utf8').trim()
 }
 
-export const COMMAND_TIMEOUT: Record<CommandKind, number> = { send: 120_000, open: 30_000, history: 300_000 }
+export const COMMAND_TIMEOUT: Record<CommandKind, number> = { send: T || 120_000, open: T || 30_000, history: T || 300_000 }
 
 export class Bridge {
   #cfg: Config
@@ -182,6 +187,14 @@ export class Bridge {
       let timer: ReturnType<typeof setTimeout> | undefined
       const onTimeout = () => {
         const item = this.#outbox.get(id)
+        // The tab went silent mid-command (Chrome froze or reloaded it). Hand the command to the
+        // next tab that polls (the watchdog reloads a frozen tab) instead of failing; the tab checks
+        // whether a send already went out before doing it again.
+        if (item?.claimedAt && item.claims < MAX_CLAIMS && Date.now() - started < COMMAND_MAX_MS - COMMAND_TIMEOUT[kind]) {
+          item.claimedAt = undefined
+          for (const wake of this.#waiters.keys()) wake()
+          return arm(COMMAND_TIMEOUT[kind])
+        }
         this.#outbox.delete(id)
         resolve({ ok: false, error: item?.claimedAt
           ? `The Teams tab picked up the ${kind} command but stopped reporting progress (${Math.round((Date.now() - started) / 1000)}s). Check the tab before retrying; a retry clears what this attempt left in the message box.`
@@ -195,7 +208,8 @@ export class Bridge {
       this.#outbox.set(id, {
         id, kind, chatId, chatName: chat.name, payload, createdAt: started,
         done: r => { clearTimeout(timer); resolve(r) },
-        extend: () => arm(Math.max(PROGRESS_GRACE_MS, COMMAND_TIMEOUT[kind] - (Date.now() - started))),
+        extend: () => { this.#outbox.get(id)!.lastProgress = Date.now(); arm(PROGRESS_GRACE_MS) },
+        claims: 0,
       })
       for (const wake of this.#waiters.keys()) wake()
     })
@@ -255,10 +269,10 @@ export class Bridge {
     const now = Date.now()
     const out = []
     for (const item of this.#outbox.values()) {
-      // Re-offer an item if the tab that claimed it went silent.
-      if (item.claimedAt && now - item.claimedAt < CLAIM_TIMEOUT_MS + COMMAND_TIMEOUT[item.kind]) continue
+      if (item.claimedAt) continue // being worked on; a stall puts it back (see onTimeout)
       item.claimedAt = now
-      out.push({ id: item.id, kind: item.kind, chatId: item.chatId, chatName: item.chatName, payload: item.payload })
+      item.claims++
+      out.push({ id: item.id, kind: item.kind, chatId: item.chatId, chatName: item.chatName, payload: { ...item.payload, startedAt: item.createdAt, attempt: item.claims } })
     }
     return out
   }

@@ -134,9 +134,9 @@ function ping(tabId) {
   })
 }
 
-async function reloadTab(tab, why) {
+async function reloadTab(tab, why, cooldown = RELOAD_COOLDOWN_MS) {
   const prev = lastReload.get(tab.id) ?? 0
-  if (Date.now() - prev < RELOAD_COOLDOWN_MS) return
+  if (Date.now() - prev < cooldown) return
   lastReload.set(tab.id, Date.now())
   lastContact.delete(tab.id)
   await chrome.tabs.reload(tab.id).catch(() => {})
@@ -184,6 +184,8 @@ async function watchdog() {
     }
     for (const tab of tabs) {
       if (tab.discarded) { await reloadTab(tab, 'discarded by Chrome'); continue }
+      // Frozen by Chrome (Energy Saver): its JavaScript is stopped, so it neither syncs nor sends.
+      if (tab.frozen) { await reloadTab(tab, 'frozen by Chrome', view.urgent ? 30_000 : undefined); continue }
       if (tab.status === 'loading') continue
       const last = lastContact.get(tab.id) ?? 0
       if (Date.now() - last < STALE_MS && view.tabAlive) continue
