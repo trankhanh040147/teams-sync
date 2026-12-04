@@ -352,7 +352,7 @@ export async function runMcp(cfg: Config, store: Store, backend: Backend): Promi
     const timer = setInterval(() => {
       if (leader || ac.signal.aborted) return clearInterval(timer)
       if (acquireLock(cfg.dataDir)) { clearInterval(timer); store.reload(); becomeLeader() }
-    }, 10_000)
+    }, 3_000)
     timer.unref()
   }
 }

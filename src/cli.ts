@@ -9,12 +9,13 @@ import { Bridge, bridgeToken, commandViaBridge } from './bridge.ts'
 import { loadConfig } from './config.ts'
 import { Graph } from './graph.ts'
 import { runMcp } from './mcp.ts'
+import { runSupervisor } from './supervisor.ts'
 import { Store } from './store.ts'
 import { acquireLock } from './sync.ts'
 
 const USAGE = `teams-sync <command>      (mode from ~/.teams-sync/config.json: "browser" default, or "graph")
 
-  mcp                    MCP server over stdio (Claude Code, Claude Desktop)
+  mcp                    MCP server over stdio (Claude Code, Claude Desktop); reloads itself when the code changes
   sync                   Mirror chats without an MCP client, until Ctrl+C
                            browser mode: runs the local bridge the Chrome extension talks to
                            graph mode:   polls Microsoft Graph ("sync --once" for a single pass)
@@ -120,6 +121,10 @@ async function main() {
       return console.log(`sent ${msg.id}`)
     }
     case 'mcp':
+      // Supervisor: reloads the server when its code changes, without restarting Claude.
+      if (process.env.TEAMS_SYNC_NO_SUPERVISOR !== '1') return runSupervisor()
+      return runMcp(cfg, store, browser ? browserBackend(cfg, store) : graphBackend(cfg, store))
+    case 'mcp-worker':
       return runMcp(cfg, store, browser ? browserBackend(cfg, store) : graphBackend(cfg, store))
     default:
       console.error(USAGE)

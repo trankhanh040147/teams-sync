@@ -94,6 +94,15 @@ const lastReload = new Map()
 let lastAction = ''
 let lastActionAt = 0
 
+function newer(a, b) {
+  const pa = a.split('.').map(Number)
+  const pb = b.split('.').map(Number)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0)
+  }
+  return false
+}
+
 function noteContact(tabId) {
   if (tabId !== undefined) lastContact.set(tabId, Date.now())
 }
@@ -138,6 +147,18 @@ async function watchdog() {
       view = await call('/watchdog', { version: VERSION, tabs: tabs.length, lastAction, lastActionAt })
     } catch {
       return // no bridge: no Claude client is running, nothing to serve
+    }
+    // Unpacked from the teams-sync repo: when the files on disk are newer, reload ourselves (Chrome
+    // re-reads the folder; onInstalled then reloads the Teams tabs). Once per version, in case this
+    // extension was loaded from another folder and reloading does not change it.
+    if (view.extensionOnDisk && newer(view.extensionOnDisk, VERSION)) {
+      const { triedReloadTo } = await chrome.storage.local.get('triedReloadTo')
+      if (triedReloadTo !== view.extensionOnDisk) {
+        await chrome.storage.local.set({ triedReloadTo: view.extensionOnDisk })
+        act(`updating extension ${VERSION} → ${view.extensionOnDisk}`)
+        chrome.runtime.reload()
+        return
+      }
     }
     if (!tabs.length) {
       if (autoOpen || view.urgent) {

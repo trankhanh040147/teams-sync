@@ -9,18 +9,23 @@ import vm from 'node:vm'
 type Tab = { id: number; windowId: number; active: boolean; discarded?: boolean; status?: string; autoDiscardable?: boolean; url: string }
 
 function harness(opts: { tabs: Tab[]; view?: any; bridgeDown?: boolean; pong?: (id: number) => boolean | 'hang'; focused?: boolean; autoOpen?: boolean }) {
-  const calls = { reload: [] as number[], create: [] as any[], update: [] as any[], watchdogBodies: [] as any[] }
+  const calls = { reload: [] as number[], create: [] as any[], update: [] as any[], watchdogBodies: [] as any[], selfReload: 0 }
+  const stored: Record<string, any> = {}
   let onAlarm: ((a: any) => void) | undefined
   let onInstalled: ((d: any) => void) | undefined
   const listeners: any[] = []
   const chrome = {
     runtime: {
-      getManifest: () => ({ version: '0.3.0' }),
+      getManifest: () => ({ version: '0.4.0' }),
+      reload: () => { calls.selfReload++ },
       onMessage: { addListener: (f: any) => listeners.push(f) },
       onStartup: { addListener: () => {} },
       onInstalled: { addListener: (f: any) => { onInstalled = f } },
     },
-    storage: { local: { get: async () => ({ token: 't', port: 8790, ...(opts.autoOpen === undefined ? {} : { autoOpen: opts.autoOpen }) }) } },
+    storage: { local: {
+      get: async () => ({ token: 't', port: 8790, ...(opts.autoOpen === undefined ? {} : { autoOpen: opts.autoOpen }), ...stored }),
+      set: async (o: any) => { Object.assign(stored, o) },
+    } },
     alarms: { get: async () => ({ name: 'watchdog' }), create: () => {}, onAlarm: { addListener: (f: any) => { onAlarm = f } } },
     action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}, setTitle: async () => {} },
     tabs: {
@@ -108,4 +113,15 @@ test('does nothing without a bridge, and reloads Teams tabs after an extension u
   const u = harness({ tabs: [teams(1), teams(2)] })
   await u.installed('update')
   assert.deepEqual(u.calls.reload, [1, 2])
+})
+
+test('reloads itself once when a newer extension is on disk', async () => {
+  const h = harness({ tabs: [teams(1)], pong: () => true, view: { tabAlive: true, urgent: false, extensionOnDisk: '0.4.1' } })
+  await h.alarm()
+  assert.equal(h.calls.selfReload, 1)
+  await h.alarm() // same version still on disk after the reload: loaded from elsewhere, do not loop
+  assert.equal(h.calls.selfReload, 1)
+  const same = harness({ tabs: [teams(1)], pong: () => true, view: { tabAlive: true, urgent: false, extensionOnDisk: '0.4.0' } })
+  await same.alarm()
+  assert.equal(same.calls.selfReload, 0)
 })

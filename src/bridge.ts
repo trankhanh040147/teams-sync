@@ -49,6 +49,9 @@ type OutboxItem = {
 const PKG = new URL('../package.json', import.meta.url)
 const readVersion = () => { try { return JSON.parse(readFileSync(PKG, 'utf8')).version as string } catch { return '?' } }
 export const CODE_VERSION = readVersion()
+// Version of the unpacked extension on disk; a loaded extension that is older reloads itself.
+const EXT_MANIFEST = new URL('../extension/manifest.json', import.meta.url)
+const extensionOnDisk = () => { try { return JSON.parse(readFileSync(EXT_MANIFEST, 'utf8')).version as string } catch { return undefined } }
 
 // A working tab reports progress at least this often; each report pushes the deadline out.
 const PROGRESS_GRACE_MS = 45_000
@@ -289,6 +292,7 @@ export class Bridge {
       tabAlive,
       pending: this.#outbox.size,
       urgent: !tabAlive && (this.#outbox.size > 0 || now - this.status.lastWanted < 120_000),
+      extensionOnDisk: extensionOnDisk(),
     }
   }
 

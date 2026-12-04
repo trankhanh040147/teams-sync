@@ -61,7 +61,7 @@ Only one process owns the bridge (port 8790) at a time; others become followers 
 
 ## Maintain
 
-- **Update:** `git pull` in the repo, `npm install`, reload the extension in `chrome://extensions`, reload the Teams tab, restart Claude sessions (running MCP processes keep old code).
+- **Update:** `git pull` in the repo (and `npm install` if dependencies changed). From 0.4 the MCP server reloads its own code and the extension reloads itself within about a minute; no Claude restart. `teams_status` shows `code x.y.z` and warns if anything still runs old code (a server older than 0.4 needs one last Claude restart).
 - **Teams UI changed** (status shows `Teams page: …`, or sync stops): selectors live in `<repo>/extension/selectors.js`. Inspect the live DOM (built-in browser on teams.live.com), fix the selector, reload the extension, verify with `teams_status` and a read. Test sends only in the user's own notes chat ("<name> (You)").
 - **Rendered files look wrong / after upgrade:** `node <repo>/src/cli.ts rebuild` regenerates every `messages.md` from `messages.jsonl`.
 - **Config** (`~/.teams-sync/config.json`): `watchChats` / `notifyChats` (`"all"` or chat ids), `notifySenders`, `bridgePort`, `mode` (`browser` | `graph`).
