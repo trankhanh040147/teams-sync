@@ -399,11 +399,15 @@
   // ---- drafts ---------------------------------------------------------------------------------
   const wellNames = () => [...document.querySelectorAll(S.fileWellItem)].map(g => g.getAttribute('aria-label') || '')
   // The text you see in the box, without a quote card's preview.
+  // Read block by block: innerText on a detached clone has no layout and glues paragraphs together.
   function draftText(ed) {
     if (ed.querySelector('.ck-placeholder')) return ''
-    const copy = ed.cloneNode(true)
-    for (const c of copy.querySelectorAll('card')) c.remove()
-    return norm(copy.innerText)
+    const lines = []
+    for (const block of ed.children) {
+      if (block.tagName === 'CARD') continue
+      lines.push(block.textContent)
+    }
+    return norm(lines.join('\n'))
   }
   const draftOf = ed => ({ text: draftText(ed), quote: !!ed.querySelector('card'), images: wellNames() })
   const draftEmpty = d => !d.text && !d.quote && !d.images.length
