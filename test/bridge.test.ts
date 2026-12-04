@@ -92,7 +92,7 @@ test('browser bridge: ingest, push, send round-trip through the outbox', async (
     const item = await until(async () => (await (await ext('/outbox')).json()).items[0])
     assert.equal(item.kind, 'send')
     assert.equal(item.chatId, CHAT)
-    assert.deepEqual(item.payload, { text: 'Ok để anh xem', replyTo: '2', images: [] })
+    assert.deepEqual(item.payload, { text: 'Ok để anh xem', replyTo: '2', images: [], recent: [{ text: 'Ok để anh xem', images: 0, quote: true }] })
     assert.deepEqual((await (await ext('/outbox')).json()).items, [], 'claimed items are not handed out twice')
     await ext(`/outbox/${item.id}`, { ok: true, data: { messageId: '3' } })
     const res: any = await sending
@@ -178,6 +178,20 @@ test('browser bridge: ingest, push, send round-trip through the outbox', async (
     assert.equal(typeof view0.tabAlive, 'boolean')
     const st = ((await client.callTool({ name: 'teams_status', arguments: {} })) as any).content[0].text
     assert.match(st, /watchdog: checked \d+s ago · 1 Teams tab\(s\) · last action: reloaded Teams tab \(test\)/)
+
+    // Send history is kept on disk and shipped with each send (the tab uses it to spot its own leftovers).
+    const state = JSON.parse(readFileSync(join(home, 'data', 'state.json'), 'utf8'))
+    assert.ok(state.sendAttempts[CHAT].length >= 4)
+    // A working tab keeps a long command alive by reporting progress.
+    const slow = client.callTool({ name: 'teams_send', arguments: { chat: CHAT, text: 'chậm' } })
+    const slowItem = await until(async () => (await (await ext('/outbox')).json()).items[0])
+    assert.ok(slowItem.payload.recent.some((a: any) => a.text === 'nhanh'))
+    assert.equal((await ext(`/outbox/${slowItem.id}/progress`, {})).status, 200)
+    await ext(`/outbox/${slowItem.id}`, { ok: true })
+    await slow
+    const st2 = ((await client.callTool({ name: 'teams_status', arguments: {} })) as any).content[0].text
+    assert.match(st2, /code \d+\.\d+\.\d+/)
+    assert.doesNotMatch(st2, /runs old code/)
 
     const unknown: any = await client.callTool({ name: 'teams_send', arguments: { chat: 'nope', text: 'x' } })
     assert.match(unknown.content[0].text, /No synced chat matches "nope"/)

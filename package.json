@@ -1,6 +1,6 @@
 {
   "name": "teams-sync",
-  "version": "0.2.0",
+  "version": "0.3.3",
   "directories": {
     "test": "test"
   },

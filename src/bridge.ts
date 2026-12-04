@@ -41,7 +41,19 @@ type OutboxItem = {
   createdAt: number
   claimedAt?: number
   done: (r: CommandResult) => void
+  extend: () => void
 }
+
+// Code version of this process, and the version now on disk: they differ after an update until the
+// Claude app/session that started this MCP server is restarted.
+const PKG = new URL('../package.json', import.meta.url)
+const readVersion = () => { try { return JSON.parse(readFileSync(PKG, 'utf8')).version as string } catch { return '?' } }
+export const CODE_VERSION = readVersion()
+
+// A working tab reports progress at least this often; each report pushes the deadline out.
+const PROGRESS_GRACE_MS = 45_000
+const COMMAND_MAX_MS = 10 * 60_000
+const ATTEMPT_TTL_MS = 48 * 3600_000
 
 const CLAIM_TIMEOUT_MS = 30_000
 // A visible tab that polled this recently is still there (it re-polls right after each answer).
@@ -73,6 +85,7 @@ export class Bridge {
     lastWatchdog: 0, watchdog: undefined as WatchdogReport | undefined,
     // Last time a Claude tool needed the Teams tab; the watchdog recovers a stuck tab right away then.
     lastWanted: 0,
+    extVersion: '',
   }
   // Long-poll waiters from Teams tabs; woken when a command is queued.
   #waiters = new Map<() => void, string>()
@@ -159,18 +172,42 @@ export class Bridge {
   command(kind: CommandKind, chatId: string, payload: any = {}): Promise<CommandResult> {
     const chat = this.#store.chat(chatId)
     if (!chat) return Promise.resolve({ ok: false, error: `Unknown chat_id ${chatId}. Use teams_list_chats.` })
+    if (kind === 'send') payload = { ...payload, recent: this.#recordAttempt(chatId, payload) }
     return new Promise(resolve => {
       const id = randomUUID()
-      const timer = setTimeout(() => {
+      const started = Date.now()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const onTimeout = () => {
         const item = this.#outbox.get(id)
         this.#outbox.delete(id)
         resolve({ ok: false, error: item?.claimedAt
-          ? `The Teams tab picked up the ${kind} command but did not finish within ${COMMAND_TIMEOUT[kind] / 1000}s. Check the tab before retrying.`
+          ? `The Teams tab picked up the ${kind} command but stopped reporting progress (${Math.round((Date.now() - started) / 1000)}s). Check the tab before retrying; a retry clears what this attempt left in the message box.`
           : 'No Teams tab picked the command up. Is a teams.live.com tab open with the teams-sync extension enabled? (teams_status shows details)' })
-      }, COMMAND_TIMEOUT[kind])
-      this.#outbox.set(id, { id, kind, chatId, chatName: chat.name, payload, createdAt: Date.now(), done: r => { clearTimeout(timer); resolve(r) } })
+      }
+      const arm = (ms: number) => {
+        clearTimeout(timer)
+        timer = setTimeout(onTimeout, Math.min(ms, COMMAND_MAX_MS - (Date.now() - started)))
+      }
+      arm(COMMAND_TIMEOUT[kind])
+      this.#outbox.set(id, {
+        id, kind, chatId, chatName: chat.name, payload, createdAt: started,
+        done: r => { clearTimeout(timer); resolve(r) },
+        extend: () => arm(Math.max(PROGRESS_GRACE_MS, COMMAND_TIMEOUT[kind] - (Date.now() - started))),
+      })
       for (const wake of this.#waiters.keys()) wake()
     })
+  }
+
+  // Persists this send attempt and returns the chat's recent attempts (this one included).
+  #recordAttempt(chatId: string, payload: any) {
+    const state = this.#store.state
+    const all = (state.sendAttempts ??= {})
+    const now = Date.now()
+    const list = (all[chatId] ?? []).filter(a => now - a.at < ATTEMPT_TTL_MS)
+    list.push({ text: String(payload.text ?? ''), images: (payload.images ?? []).length, quote: !!payload.replyTo, at: now })
+    all[chatId] = list.slice(-20)
+    this.#store.save()
+    return all[chatId]!.map(({ text, images, quote }) => ({ text, images, quote }))
   }
 
   #touchTab(tab: string | null, visible: boolean | undefined, diag?: TabDiag): void {
@@ -260,7 +297,7 @@ export class Bridge {
     const waiting = new Set(this.#waiters.values())
     const tabs = [...this.#tabs].filter(([id, t]) => waiting.has(id) || now - t.seen < TAB_GONE_MS)
       .map(([, t]) => ({ visible: t.visible, openChatId: t.diag?.openChatId ?? null }))
-    return { ...this.status, diag: this.#shownDiag(), tabs, now, pending: this.#outbox.size }
+    return { ...this.status, diag: this.#shownDiag(), tabs, now, pending: this.#outbox.size, codeVersion: CODE_VERSION, diskVersion: readVersion() }
   }
 
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -294,6 +331,7 @@ export class Bridge {
       // their timers throttled by Chrome, but a pending request answers as soon as work exists.
       this.status.lastPoll = Date.now()
       const tab = url.searchParams.get('tab')
+      if (url.searchParams.get('v')) this.status.extVersion = url.searchParams.get('v')!
       const visible = url.searchParams.has('visible') ? url.searchParams.get('visible') === '1' : undefined
       this.#touchTab(tab, visible)
       const take = () => (this.#mayTake(tab) ? this.#pending() : [])
@@ -320,6 +358,12 @@ export class Bridge {
       if (res.destroyed) items = []
       if (res.destroyed) return
       return json(res, 200, { items })
+    }
+    const progress = /^POST \/outbox\/([\w-]+)\/progress$/.exec(route)
+    if (progress) {
+      const item = this.#outbox.get(progress[1]!)
+      item?.extend()
+      return json(res, item ? 200 : 404, {})
     }
     const done = /^POST \/outbox\/([\w-]+)$/.exec(route)
     if (done) {

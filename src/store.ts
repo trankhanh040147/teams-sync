@@ -32,7 +32,16 @@ export type ChatState = {
   seen: Record<string, string> // message id -> content version
 }
 
-type State = { schema?: number; me?: { id: string; name: string; email: string }; chats: Record<string, ChatState> }
+export type SendAttempt = { text: string; images: number; quote: boolean; at: number }
+
+type State = {
+  schema?: number
+  me?: { id: string; name: string; email: string }
+  chats: Record<string, ChatState>
+  // Recent teams_send attempts per chat, so the tab can recognise a half-built draft as its own
+  // even after the extension, the tab or the MCP server restarted.
+  sendAttempts?: Record<string, SendAttempt[]>
+}
 
 const SCHEMA = 2
 

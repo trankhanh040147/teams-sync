@@ -86,7 +86,7 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
         return [`bridge: NOT reachable on 127.0.0.1:${cfg.bridgePort} (${(err as Error).message})`, 'fix: start an MCP client with the teams server (Claude Code / Claude Desktop) or run `teams-sync sync`.']
       }
       const out = [
-        `bridge: listening on 127.0.0.1:${cfg.bridgePort} · up ${Math.round((s.now - s.startedAt) / 60000)} min · pending commands ${s.pending}`,
+        `bridge: listening on 127.0.0.1:${cfg.bridgePort} · up ${Math.round((s.now - s.startedAt) / 60000)} min · pending commands ${s.pending} · code ${s.codeVersion ?? 'older than 0.3.3'}${s.extVersion ? ` · extension ${s.extVersion}` : ''}`,
         `extension: ${s.waiting ? `connected (${s.waiting} tab${s.waiting > 1 ? 's' : ''} waiting for commands)` : `last poll ${ago(s.lastPoll)}`} · last snapshot ${ago(s.lastIngest)}`,
       ]
       const tabs = s.tabs ?? []
@@ -103,6 +103,13 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
         ? `watchdog: checked ${ago(s.lastWatchdog)} · ${w?.tabs ?? 0} Teams tab(s)${w?.lastAction ? ` · last action: ${w.lastAction} (${ago(w.lastActionAt ?? 0)})` : ''}`
         : 'watchdog: not reporting (Chrome closed, extension older than 0.3, or token not set)')
       const warn: string[] = []
+      // The process that owns the bridge keeps the code it started with until its Claude app/session restarts.
+      if (!s.codeVersion || (s.diskVersion && s.codeVersion !== s.diskVersion)) {
+        warn.push(`The teams-sync MCP server that owns the bridge runs old code (${s.codeVersion ?? '< 0.3.3'}; installed: ${s.diskVersion ?? 'newer'}). Restart the Claude app or session that started it (Claude Desktop: quit and reopen).`)
+      }
+      if (s.extVersion && s.codeVersion && s.extVersion.split('.').slice(0, 2).join('.') !== s.codeVersion.split('.').slice(0, 2).join('.')) {
+        warn.push(`Extension ${s.extVersion} and server ${s.codeVersion} differ. Reload the extension in chrome://extensions (and restart Claude if the server is the older one).`)
+      }
       if (!s.waiting && (!s.lastPoll || s.now - s.lastPoll > 60_000)) {
         warn.push(watchdogUp
           ? 'No Teams tab is connected right now. The extension watchdog reloads a stuck tab or opens one automatically within about a minute; check again before asking the user to do anything.'

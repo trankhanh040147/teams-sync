@@ -353,22 +353,26 @@
 
   // ---- drafts ---------------------------------------------------------------------------------
   const wellNames = () => [...document.querySelectorAll(S.fileWellItem)].map(g => g.getAttribute('aria-label') || '')
-  const draftOf = ed => ({ text: editorText(ed), quote: !!ed.querySelector('card'), images: wellNames() })
+  // The text you see in the box, without a quote card's preview.
+  function draftText(ed) {
+    if (ed.querySelector('.ck-placeholder')) return ''
+    const copy = ed.cloneNode(true)
+    for (const c of copy.querySelectorAll('card')) c.remove()
+    return norm(copy.innerText)
+  }
+  const draftOf = ed => ({ text: draftText(ed), quote: !!ed.querySelector('card'), images: wellNames() })
   const draftEmpty = d => !d.text && !d.quote && !d.images.length
 
-  // What a failed send left in a chat's message box, so the next send can clear it (and only it).
-  const LEFTOVER = 'teamsSyncLeftover'
-  const leftovers = () => { try { return JSON.parse(sessionStorage.getItem(LEFTOVER) || '{}') } catch { return {} } }
-  function setLeftover(chatId, sig) {
-    const all = leftovers()
-    if (sig) all[chatId] = sig
-    else delete all[chatId]
-    try { sessionStorage.setItem(LEFTOVER, JSON.stringify(all)) } catch {}
-  }
-  function isOurLeftover(chatId, d) {
-    const sig = leftovers()[chatId]
-    if (!sig) return false
-    return d.images.every(n => sig.images.includes(n)) && (!d.text || d.text === norm(sig.text)) && (!d.quote || sig.quote)
+  // A draft is teams-sync's own leftover when it matches what a recent send to this chat tried to
+  // put there: the bridge keeps that history on disk and passes it with every send, so this works
+  // across extension reloads, tab reloads and server restarts. Image names are not compared (Teams
+  // may rename an upload); only how many there are.
+  function isOurLeftover(d, recent = []) {
+    if (!recent.length) return false
+    const textOk = !d.text || recent.some(a => a.text && d.text === norm(a.text))
+    const imagesOk = d.images.length <= Math.max(0, ...recent.map(a => a.images || 0))
+    const quoteOk = !d.quote || recent.some(a => a.quote)
+    return textOk && imagesOk && quoteOk
   }
 
   async function discardDraft() {
@@ -386,14 +390,15 @@
   }
 
   // Images can land in the message box after a send already gave up (Teams processed them late).
-  // Keep removing our own late images for a while so they never ride along with a later message.
-  function sweepLateImages(names, ms) {
+  // Keep removing late images for a while, as long as the box holds no text of yours.
+  function sweepLateImages(ownText, ms) {
     const end = Date.now() + ms
     const obs = new MutationObserver(() => {
       if (Date.now() > end) return obs.disconnect()
-      for (const g of document.querySelectorAll(S.fileWellItem)) {
-        if (names.includes(g.getAttribute('aria-label') || '')) g.querySelector('button[aria-label="Remove"]')?.click()
-      }
+      const ed = document.querySelector(S.editor)
+      const t = ed ? draftText(ed) : ''
+      if (t && t !== norm(ownText)) return obs.disconnect() // you started writing: leave the box alone
+      for (const b of document.querySelectorAll(S.fileWellRemove)) b.click()
     })
     obs.observe(document.body, { subtree: true, childList: true })
     setTimeout(() => obs.disconnect(), ms)
@@ -427,18 +432,18 @@
   }
 
   async function send(item) {
-    const { text = '', replyTo, images = [] } = item.payload ?? {}
+    const { text = '', replyTo, images = [], recent = [] } = item.payload ?? {}
     await openChat(item.chatId)
     let ed = document.querySelector(S.editor)
     if (!ed) throw new Error('Message box not found.')
     const existing = draftOf(ed)
     if (!draftEmpty(existing)) {
-      if (!isOurLeftover(item.chatId, existing)) throw new Error('The chat has an unsent draft in the message box (typed by you, not by teams-sync); not overwriting it.')
+      if (!isOurLeftover(existing, recent)) {
+        throw new Error(`The chat's message box holds a draft that does not match any recent teams-sync send (text: "${existing.text.slice(0, 60)}", ${existing.images.length} image(s)); it looks typed by you, so it is left alone. Clear or send it in Teams, then retry.`)
+      }
       await discardDraft()
     }
     const files = images.map(b64ToFile)
-    const sig = { images: files.map(f => f.name), text, quote: !!replyTo }
-    setLeftover(item.chatId, sig) // anything in the box from here on is ours until it is sent
     try {
       // The Reply menu and quote card are rendered by Teams: they need a tab that renders.
       if (replyTo) { await ensureRendering('quote-reply'); await startQuotedReply(replyTo) }
@@ -460,7 +465,7 @@
           ok = await waitFor(enough, 30000)
         }
         if (!ok) {
-          sweepLateImages(sig.images, 180000)
+          sweepLateImages(text, 180000)
           throw new Error(`Teams did not attach the image(s) within 60s (${viaPicker ? 'upload' : 'paste'}; tab ${document.hidden ? 'hidden' : 'visible'}, window ${document.hasFocus() ? 'focused' : 'not focused'}). Nothing was sent; late images are removed automatically, so retrying is safe.`)
         }
         await sleep(3000) // Teams ignores Send while the attached image is still uploading
@@ -491,13 +496,12 @@
         && (!files.length || (m.attachments ?? []).length >= files.length)
         && (!replyTo || !!m.quote)), 30000)
       if (!sent) throw new Error('Clicked Send but the message did not appear as sent within 30s. Check the Teams tab before retrying.')
-      setLeftover(item.chatId, null)
       await pushSnapshot(true)
       return { messageId: sent.id }
     } catch (err) {
       // Leave nothing half-built behind: clear what we put in the box, or the next send stops on it.
       const now = document.querySelector(S.editor)
-      if (now && !draftEmpty(draftOf(now)) && isOurLeftover(item.chatId, draftOf(now))) await discardDraft().catch(() => {})
+      if (now && !draftEmpty(draftOf(now)) && isOurLeftover(draftOf(now), recent)) await discardDraft().catch(() => {})
       throw err
     }
   }
@@ -533,7 +537,7 @@
   // when this tab is in the background. Only the retry delay after an error uses a timer.
   async function pollLoop() {
     for (;;) {
-      const r = await bg({ type: 'outbox', wait: 25, tab: TAB, visible: !document.hidden })
+      const r = await bg({ type: 'outbox', wait: 25, tab: TAB, visible: !document.hidden, v: VERSION })
       if (!r?.ok) { await sleep(3000); continue }
       await runItems(r.data.items)
     }
@@ -545,7 +549,10 @@
         try {
           const run = COMMANDS[item.kind]
           if (!run) throw new Error(`Unknown command ${item.kind}; update the extension.`)
-          const data = await run(item)
+          // Tell the bridge we are still working, so a long send/history is not timed out midway.
+          let working = true
+          ;(async () => { while (working) { await sleep(10000); if (working) bg({ type: 'progress', id: item.id }) } })()
+          const data = await run(item).finally(() => { working = false })
           await bg({ type: 'done', id: item.id, ok: true, data })
         } catch (err) {
           await bg({ type: 'done', id: item.id, ok: false, error: String(err.message ?? err) })
