@@ -21,7 +21,8 @@ Repo: https://github.com/trankhanh040147/teams-sync · data: `~/.teams-sync/data
 1. If no `teams_*` tools are available: the MCP server is not loaded. Go to **Install / repair**.
 2. Call `teams_status`. Act on its warnings before anything else:
    - `bridge: NOT reachable` → no MCP process owns the bridge; restart the Claude session/app (or `node <repo>/src/cli.ts sync`).
-   - `No Teams tab is talking to the bridge` → user must open https://teams.live.com in Chrome with the extension enabled (reload the tab after installing/updating the extension) and check the token in the extension options (`node <repo>/src/cli.ts token`).
+   - `No Teams tab is connected right now` with a recent `watchdog: checked …` line → the extension is already reloading or reopening the Teams tab. Do not ask the user to reload: wait about a minute, call `teams_status` again, then continue. Read results carry the same note while the mirror may be behind.
+   - `watchdog: not reporting` → Chrome is closed, the extension is older than 0.3, or its token is missing: ask the user to open Chrome, update/reload the extension (`chrome://extensions`) and check the token (`node <repo>/src/cli.ts token`).
    - `Teams page: …` → Teams changed its DOM; see **Maintain**.
 
 ## Everyday tasks

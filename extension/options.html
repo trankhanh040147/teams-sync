@@ -14,6 +14,8 @@
 <input id="port" type="number" value="8790">
 <label for="token">Bridge token</label>
 <input id="token" type="password" autocomplete="off">
+<label><input id="autoOpen" type="checkbox" checked style="width:auto"> Open a pinned Teams tab automatically when none is open (while a Claude app with teams-sync is running)</label>
+<p style="color:#666">The extension also reloads a Teams tab that stopped syncing (after an extension update, or when Chrome discarded or froze it).</p>
 <button id="save">Save and test</button>
 <div id="status"></div>
 <script src="options.js"></script>

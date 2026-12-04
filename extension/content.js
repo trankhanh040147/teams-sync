@@ -11,13 +11,33 @@
   const clean = s => (s || '').replace(/[⁠​]/g, '')
   const norm = s => clean(s).replace(/\s+/g, ' ').trim()
 
+  // After the extension is reloaded or updated, this script is cut off from it for good.
+  // Reload the page to get a fresh one (at most once a minute, in case something else is wrong).
+  function orphaned() {
+    try {
+      const last = Number(sessionStorage.getItem('teamsSyncSelfReload') || 0)
+      if (Date.now() - last < 60_000) return
+      sessionStorage.setItem('teamsSyncSelfReload', String(Date.now()))
+    } catch {}
+    location.reload()
+  }
+
   const bg = msg => new Promise(resolve => {
     try {
-      chrome.runtime.sendMessage(msg, r => resolve(chrome.runtime.lastError ? { ok: false, error: chrome.runtime.lastError.message } : r))
+      chrome.runtime.sendMessage(msg, r => {
+        const err = chrome.runtime.lastError?.message
+        if (err && /context invalidated/i.test(err)) orphaned()
+        resolve(err ? { ok: false, error: err } : r)
+      })
     } catch (err) {
-      // Extension reloaded: this content script is orphaned until the tab reloads.
+      if (/context invalidated/i.test(String(err))) orphaned()
       resolve({ ok: false, error: String(err) })
     }
+  })
+
+  // The service worker's watchdog pings tabs that went quiet; no answer means it reloads the tab.
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === 'ping') reply({ pong: true, visible: !document.hidden })
   })
 
   // Chrome throttles timers in a background tab, after a few minutes down to one wake-up a minute,

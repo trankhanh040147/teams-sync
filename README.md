@@ -87,6 +87,7 @@ Chats are matched by id or by name fragment (case and accents ignored).
 
 ## Limits
 
+- Self-healing: the extension's service worker checks every 30s. It keeps the Teams tab from being discarded by Memory Saver, reloads a tab whose sync stopped (after an extension update, or when Chrome froze or discarded it), and opens a pinned Teams tab when none is open (option). It leaves the tab you are using alone unless a Claude command is waiting.
 - The Teams tab must stay open (background is fine: a background tab waits on the extension's timers, which Chrome does not throttle). Keep one Teams tab; with several, commands go to the one in front. Sending an image brings the Teams tab to the front, since Teams ignores images pasted into a hidden tab. Only chats you opened in the tab are mirrored in full; others show their sidebar preview until opened (`teams_open_chat`).
 - Sending: no real @mentions (Teams creates mention chips only from real keystrokes), no non-image files. Quote-replies need the quoted message on screen.
 - The extension drives the Teams web UI, not a supported API. When Teams changes its page, fix `extension/selectors.js` (`teams_status` names the broken part). Use it on your own account only.

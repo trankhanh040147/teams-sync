@@ -62,6 +62,20 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
       if (!r.ok) throw new Error(r.error ?? 'send failed')
       return 'sent (the Teams tab confirmed the message appeared in the chat)'
     },
+    async want(leader) {
+      if (leader) bridge.want()
+      else await bridgeRequest(cfg, '/want', {}).catch(() => {})
+    },
+    // A note for read results when the mirror may be behind because no Teams tab is connected.
+    async staleNote(leader) {
+      let s: ReturnType<Bridge['statusReport']>
+      try { s = leader ? bridge.statusReport() : await bridgeRequest(cfg, '/status') } catch { return 'Note: the teams-sync bridge is not reachable, so these messages may be out of date.' }
+      if (s.waiting || (s.lastPoll && s.now - s.lastPoll < 60_000)) return undefined
+      const since = s.lastIngest ? `since ${Math.round((s.now - s.lastIngest) / 60000)} min ago` : 'yet'
+      return s.lastWatchdog && s.now - s.lastWatchdog < 90_000
+        ? `Note: no Teams tab is connected (no update ${since}), so newer messages may be missing. The extension's watchdog is reloading or reopening the Teams tab now; read again in about a minute instead of asking the user to reload.`
+        : `Note: no Teams tab is connected (no update ${since}), so newer messages may be missing. Chrome may be closed, or the extension is older than 0.3: open Chrome with a teams.live.com tab.`
+    },
     open: (chatId, leader) => run('open', chatId, {}, leader),
     history: (chatId, opts, leader) => run('history', chatId, opts, leader),
     async status(leader) {
@@ -83,8 +97,17 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
         const open = d.openChatId ? store.chat(d.openChatId)?.name ?? d.openChatId : 'none'
         out.push(`Teams tab: open chat "${open}" · ${d.messagesOnScreen ?? 0} messages on screen · extension ${d.version ?? '?'}`)
       }
+      const w = s.watchdog
+      const watchdogUp = !!s.lastWatchdog && s.now - s.lastWatchdog < 90_000
+      out.push(watchdogUp
+        ? `watchdog: checked ${ago(s.lastWatchdog)} · ${w?.tabs ?? 0} Teams tab(s)${w?.lastAction ? ` · last action: ${w.lastAction} (${ago(w.lastActionAt ?? 0)})` : ''}`
+        : 'watchdog: not reporting (Chrome closed, extension older than 0.3, or token not set)')
       const warn: string[] = []
-      if (!s.waiting && (!s.lastPoll || Date.now() - s.lastPoll > 60_000)) warn.push('No Teams tab is talking to the bridge. Open https://teams.live.com in Chrome with the teams-sync extension enabled (reload the tab after installing/reloading the extension), and check the token in the extension options.')
+      if (!s.waiting && (!s.lastPoll || s.now - s.lastPoll > 60_000)) {
+        warn.push(watchdogUp
+          ? 'No Teams tab is connected right now. The extension watchdog reloads a stuck tab or opens one automatically within about a minute; check again before asking the user to do anything.'
+          : 'No Teams tab is connected and the extension watchdog is not reporting. Open Chrome with the teams-sync extension (0.3+) enabled and check the token in the extension options.')
+      }
       if (tabs.length > 1) warn.push(`${tabs.length} Teams tabs are open. Each one mirrors what it shows; close the extra ones so status and commands refer to one tab.`)
       for (const p of d?.problems ?? []) warn.push(`Teams page: ${p}. The Teams web UI may have changed; update extension/selectors.js.`)
       out.push(warn.length ? `warnings:\n- ${warn.join('\n- ')}` : 'warnings: none')

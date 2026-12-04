@@ -173,6 +173,12 @@ test('browser bridge: ingest, push, send round-trip through the outbox', async (
     await ext(`/outbox/${fromHidden.items[0].id}`, { ok: true })
     await toHidden
 
+    // Watchdog: reports in, learns whether recovery is urgent; reads say when the mirror may be stale.
+    const view0 = await (await ext('/watchdog', { version: '0.3.0', tabs: 1, lastAction: 'reloaded Teams tab (test)', lastActionAt: Date.now() })).json()
+    assert.equal(typeof view0.tabAlive, 'boolean')
+    const st = ((await client.callTool({ name: 'teams_status', arguments: {} })) as any).content[0].text
+    assert.match(st, /watchdog: checked \d+s ago · 1 Teams tab\(s\) · last action: reloaded Teams tab \(test\)/)
+
     const unknown: any = await client.callTool({ name: 'teams_send', arguments: { chat: 'nope', text: 'x' } })
     assert.match(unknown.content[0].text, /No synced chat matches "nope"/)
   } finally {

@@ -23,6 +23,9 @@ export type Backend = {
   open?(chatId: string, leader: boolean): Promise<CommandResult>
   history?(chatId: string, opts: { until?: string; maxScrolls?: number }, leader: boolean): Promise<CommandResult>
   status(leader: boolean): Promise<string[]>
+  // Tell the source a tool needs fresh data (browser mode: the watchdog recovers a stuck tab now).
+  want?(leader: boolean): Promise<void>
+  staleNote?(leader: boolean): Promise<string | undefined>
   syncNow?(): Promise<number>
 }
 
@@ -112,6 +115,9 @@ const TOOLS = [
   { name: 'teams_sync_now', description: 'Graph mode: poll Teams immediately.', inputSchema: { type: 'object', properties: {} } },
 ]
 
+// Tools whose answer comes from the local mirror; they get a note when no Teams tab feeds it.
+const READS = new Set(['teams_list_chats', 'teams_read_chat', 'teams_search', 'teams_inbox', 'teams_wait'])
+
 const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').toLowerCase()
 
 export function resolveChat(store: Store, arg: unknown): string {
@@ -180,6 +186,14 @@ export async function runMcp(cfg: Config, store: Store, backend: Backend): Promi
 
   async function callTool(name: string, args: Record<string, unknown>, progressToken: string | number | undefined, signal: AbortSignal) {
     if (!leader) store.reload()
+    backend.want?.(leader).catch(() => {})
+    const r = await callToolInner(name, args, progressToken, signal)
+    if (!READS.has(name) || !backend.staleNote) return r
+    const note = await backend.staleNote(leader)
+    return note ? { ...r, content: [...r.content, { type: 'text' as const, text: note }] } : r
+  }
+
+  async function callToolInner(name: string, args: Record<string, unknown>, progressToken: string | number | undefined, signal: AbortSignal) {
     switch (name) {
       case 'teams_status': {
         const lines = [`mode: ${backend.mode} · this process: ${leader ? 'leader (owns sync)' : 'follower (another teams-sync process owns sync)'}`, `data: ${store.dataDir}`, `synced chats: ${Object.keys(store.state.chats).length}`]

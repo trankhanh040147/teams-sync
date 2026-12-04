@@ -29,6 +29,7 @@ function badge(tabId, state, title) {
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const tabId = sender.tab?.id
+  noteContact(tabId)
   const run = async () => {
     switch (msg.type) {
       case 'ingest': return call('/ingest', { chats: msg.chats, diag: msg.diag })
@@ -70,3 +71,105 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   )
   return true
 })
+
+// ---- watchdog ---------------------------------------------------------------------------------
+// A Teams tab can stay on screen while its content script is gone: the extension was reloaded
+// (old scripts lose their connection), Memory Saver discarded the tab, or Chrome froze it in the
+// background. Only this service worker can fix that, so an alarm checks every 30s and reloads or
+// reopens the Teams tab instead of leaving it to the user.
+const TEAMS_URL = 'https://teams.live.com/v2/'
+const STALE_MS = 90_000 // a healthy tab talks at least every ~25s (long-poll)
+const PING_MS = 3_000
+const RELOAD_COOLDOWN_MS = 3 * 60_000
+const IN_USE_GRACE_MS = 10 * 60_000 // the tab you are looking at is reloaded only when urgent or long dead
+const VERSION = chrome.runtime.getManifest().version
+
+const lastContact = new Map() // tabId -> ms; lost when the worker sleeps, then rebuilt by ping
+const lastReload = new Map()
+let lastAction = ''
+let lastActionAt = 0
+
+function noteContact(tabId) {
+  if (tabId !== undefined) lastContact.set(tabId, Date.now())
+}
+
+function act(text) {
+  lastAction = text
+  lastActionAt = Date.now()
+  console.info('[teams-sync watchdog]', text)
+}
+
+function ping(tabId) {
+  return new Promise(resolve => {
+    const t = setTimeout(() => resolve(false), PING_MS)
+    chrome.tabs.sendMessage(tabId, { type: 'ping' }).then(
+      r => { clearTimeout(t); resolve(!!r?.pong) },
+      () => { clearTimeout(t); resolve(false) }, // no receiver: script gone or orphaned
+    )
+  })
+}
+
+async function reloadTab(tab, why) {
+  const prev = lastReload.get(tab.id) ?? 0
+  if (Date.now() - prev < RELOAD_COOLDOWN_MS) return
+  lastReload.set(tab.id, Date.now())
+  lastContact.delete(tab.id)
+  await chrome.tabs.reload(tab.id).catch(() => {})
+  act(`reloaded Teams tab (${why})`)
+}
+
+let running = false
+async function watchdog() {
+  if (running) return
+  running = true
+  try {
+    const { token, autoOpen = true } = await chrome.storage.local.get(['token', 'autoOpen'])
+    if (!token) return
+    const tabs = await chrome.tabs.query({ url: 'https://teams.live.com/*' })
+    // Keep Teams loaded: Memory Saver must not discard it.
+    for (const t of tabs) if (t.autoDiscardable !== false) chrome.tabs.update(t.id, { autoDiscardable: false }).catch(() => {})
+    let view
+    try {
+      view = await call('/watchdog', { version: VERSION, tabs: tabs.length, lastAction, lastActionAt })
+    } catch {
+      return // no bridge: no Claude client is running, nothing to serve
+    }
+    if (!tabs.length) {
+      if (autoOpen || view.urgent) {
+        await chrome.tabs.create({ url: TEAMS_URL, active: false, pinned: true }).catch(() => {})
+        act('opened a pinned Teams tab (none was open)')
+      }
+      return
+    }
+    for (const tab of tabs) {
+      if (tab.discarded) { await reloadTab(tab, 'discarded by Chrome'); continue }
+      if (tab.status === 'loading') continue
+      const last = lastContact.get(tab.id) ?? 0
+      if (Date.now() - last < STALE_MS && view.tabAlive) continue
+      if (await ping(tab.id)) { noteContact(tab.id); continue }
+      const win = await chrome.windows.get(tab.windowId).catch(() => undefined)
+      const inUse = tab.active && !!win?.focused
+      if (inUse && !view.urgent && last && Date.now() - last < IN_USE_GRACE_MS) continue
+      await reloadTab(tab, last ? `no contact for ${Math.round((Date.now() - last) / 1000)}s` : 'content script not running')
+    }
+  } finally {
+    running = false
+  }
+}
+
+function ensureAlarm() {
+  chrome.alarms.get('watchdog').then(a => { if (!a) chrome.alarms.create('watchdog', { periodInMinutes: 0.5 }) })
+}
+
+chrome.alarms.onAlarm.addListener(a => { if (a.name === 'watchdog') watchdog() })
+chrome.runtime.onStartup.addListener(ensureAlarm)
+chrome.runtime.onInstalled.addListener(async details => {
+  ensureAlarm()
+  // Scripts in tabs opened before this install/update are disconnected: reload those tabs.
+  if (details.reason === 'install' || details.reason === 'update') {
+    const tabs = await chrome.tabs.query({ url: 'https://teams.live.com/*' })
+    for (const t of tabs) chrome.tabs.reload(t.id).catch(() => {})
+    if (tabs.length) act(`reloaded ${tabs.length} Teams tab(s) after extension ${details.reason}`)
+  }
+})
+ensureAlarm()

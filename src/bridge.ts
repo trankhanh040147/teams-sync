@@ -27,6 +27,8 @@ export type TabDiag = {
   version?: string
 }
 
+export type WatchdogReport = { version?: string; tabs: number; lastAction?: string; lastActionAt?: number }
+
 export type CommandKind = 'send' | 'open' | 'history'
 export type CommandResult = { ok: boolean; error?: string; data?: any }
 
@@ -65,7 +67,13 @@ export class Bridge {
   #outbox = new Map<string, OutboxItem>()
   #listeners = new Set<(ev: TeamsEvent) => void>()
   #server: Server | undefined
-  status = { startedAt: Date.now(), lastPoll: 0, lastIngest: 0, waiting: 0, diag: undefined as TabDiag | undefined }
+  status = {
+    startedAt: Date.now(), lastPoll: 0, lastIngest: 0, waiting: 0, diag: undefined as TabDiag | undefined,
+    // The extension's service-worker watchdog: last check and what it saw/did.
+    lastWatchdog: 0, watchdog: undefined as WatchdogReport | undefined,
+    // Last time a Claude tool needed the Teams tab; the watchdog recovers a stuck tab right away then.
+    lastWanted: 0,
+  }
   // Long-poll waiters from Teams tabs; woken when a command is queued.
   #waiters = new Map<() => void, string>()
   // Teams tabs by page-load id: whether the user is looking at it, when it last talked, what it shows.
@@ -232,6 +240,21 @@ export class Bridge {
     this.#server?.close()
   }
 
+  want(): void {
+    this.status.lastWanted = Date.now()
+  }
+
+  // What the watchdog needs to decide whether to recover a Teams tab now.
+  #watchdogView() {
+    const now = Date.now()
+    const tabAlive = this.status.waiting > 0 || now - this.status.lastPoll < 60_000
+    return {
+      tabAlive,
+      pending: this.#outbox.size,
+      urgent: !tabAlive && (this.#outbox.size > 0 || now - this.status.lastWanted < 120_000),
+    }
+  }
+
   statusReport() {
     const now = Date.now()
     const waiting = new Set(this.#waiters.values())
@@ -251,6 +274,12 @@ export class Bridge {
     const route = `${req.method} ${url.pathname}`
     if (route === 'GET /health') return json(res, 200, { ok: true, chats: Object.keys(this.#store.state.chats).length })
     if (route === 'GET /status') return json(res, 200, this.statusReport())
+    if (route === 'POST /want') { this.want(); return json(res, 200, {}) }
+    if (route === 'POST /watchdog') {
+      this.status.lastWatchdog = Date.now()
+      this.status.watchdog = await readJson(req) as WatchdogReport
+      return json(res, 200, this.#watchdogView())
+    }
     if (route === 'POST /ingest') {
       const body = await readJson(req) as { chats: IngestChat[]; diag?: TabDiag }
       if (body.diag) {
