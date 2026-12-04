@@ -342,58 +342,155 @@
     return new File([bytes], img.name, { type: img.mime })
   }
 
+  // ---- drafts ---------------------------------------------------------------------------------
+  const wellNames = () => [...document.querySelectorAll(S.fileWellItem)].map(g => g.getAttribute('aria-label') || '')
+  const draftOf = ed => ({ text: editorText(ed), quote: !!ed.querySelector('card'), images: wellNames() })
+  const draftEmpty = d => !d.text && !d.quote && !d.images.length
+
+  // What a failed send left in a chat's message box, so the next send can clear it (and only it).
+  const LEFTOVER = 'teamsSyncLeftover'
+  const leftovers = () => { try { return JSON.parse(sessionStorage.getItem(LEFTOVER) || '{}') } catch { return {} } }
+  function setLeftover(chatId, sig) {
+    const all = leftovers()
+    if (sig) all[chatId] = sig
+    else delete all[chatId]
+    try { sessionStorage.setItem(LEFTOVER, JSON.stringify(all)) } catch {}
+  }
+  function isOurLeftover(chatId, d) {
+    const sig = leftovers()[chatId]
+    if (!sig) return false
+    return d.images.every(n => sig.images.includes(n)) && (!d.text || d.text === norm(sig.text)) && (!d.quote || sig.quote)
+  }
+
+  async function discardDraft() {
+    for (const b of document.querySelectorAll(S.fileWellRemove)) b.click()
+    await waitFor(() => !document.querySelector(S.fileWellItem), 3000)
+    const ed = document.querySelector(S.editor)
+    if (ed && !draftEmpty(draftOf(ed))) {
+      document.querySelector(S.discardDraftButton)?.click()
+      const confirm = await waitFor(() => [...document.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button')].find(b => S.discardConfirm.test(norm(b.innerText))), 3000)
+      confirm?.click()
+    }
+    if (!await waitFor(() => { const e = document.querySelector(S.editor); return e && draftEmpty(draftOf(e)) }, 5000)) {
+      throw new Error('Could not clear the leftover draft from an earlier failed send; clear the message box in the Teams tab.')
+    }
+  }
+
+  // Images can land in the message box after a send already gave up (Teams processed them late).
+  // Keep removing our own late images for a while so they never ride along with a later message.
+  function sweepLateImages(names, ms) {
+    const end = Date.now() + ms
+    const obs = new MutationObserver(() => {
+      if (Date.now() > end) return obs.disconnect()
+      for (const g of document.querySelectorAll(S.fileWellItem)) {
+        if (names.includes(g.getAttribute('aria-label') || '')) g.querySelector('button[aria-label="Remove"]')?.click()
+      }
+    })
+    obs.observe(document.body, { subtree: true, childList: true })
+    setTimeout(() => obs.disconnect(), ms)
+  }
+
+  // Attach through Teams' own "Attach media → Upload from this device" input (see page-hook.js).
+  async function attachViaPicker(files) {
+    const btn = document.querySelector(S.attachMediaButton)
+    if (!btn) return false
+    for (const e of document.querySelectorAll('[data-teams-sync-picked]')) e.removeAttribute('data-teams-sync-picked')
+    const root = document.documentElement
+    root.setAttribute('data-teams-sync-pick', '1')
+    try {
+      btn.click()
+      const picked = () => document.querySelector('input[type="file"][data-teams-sync-picked]')
+      const first = await waitFor(() => picked() || [...document.querySelectorAll('[role="menuitem"]')].find(e => S.uploadFromDevice.test(e.innerText)), 3000)
+      if (!first) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return false }
+      if (!(first instanceof HTMLInputElement)) first.click()
+      const input = await waitFor(picked, 3000)
+      if (!input) return false
+      const dt = new DataTransfer()
+      for (const f of files) dt.items.add(f)
+      input.files = dt.files
+      input.removeAttribute('data-teams-sync-picked')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      return true
+    } finally {
+      root.removeAttribute('data-teams-sync-pick')
+    }
+  }
+
   async function send(item) {
     const { text = '', replyTo, images = [] } = item.payload ?? {}
     await openChat(item.chatId)
     let ed = document.querySelector(S.editor)
     if (!ed) throw new Error('Message box not found.')
-    if (editorText(ed) || ed.querySelector('card') || document.querySelector(S.fileWellItem)) throw new Error('The chat has an unsent draft in the message box; not overwriting it.')
-    // The Reply menu and quote card are rendered by Teams: they need a tab that renders.
-    if (replyTo) { await ensureRendering(); await startQuotedReply(replyTo) }
-    ed = document.querySelector(S.editor)
-    const before = new Set([...document.querySelectorAll(S.message)].map(m => m.getAttribute('data-mid')))
-    ed.focus()
-    if (images.length) {
-      // Teams attaches a pasted image only while it renders (text is fine in the background).
-      await ensureRendering()
-      ed = document.querySelector(S.editor) ?? ed
-      ed.focus()
-      paste(ed, images.map(b64ToFile))
-      // On failure remove what was attached, or the next send would carry it a second time.
-      if (!await waitFor(() => document.querySelectorAll(S.fileWellItem).length >= images.length, 20000)) {
-        for (const b of document.querySelectorAll(S.fileWellRemove)) b.click()
-        throw new Error(`Teams did not accept the image(s) (tab ${document.hidden ? 'hidden' : 'visible'}, window ${document.hasFocus() ? 'focused' : 'not focused'}).`)
+    const existing = draftOf(ed)
+    if (!draftEmpty(existing)) {
+      if (!isOurLeftover(item.chatId, existing)) throw new Error('The chat has an unsent draft in the message box (typed by you, not by teams-sync); not overwriting it.')
+      await discardDraft()
+    }
+    const files = images.map(b64ToFile)
+    const sig = { images: files.map(f => f.name), text, quote: !!replyTo }
+    setLeftover(item.chatId, sig) // anything in the box from here on is ours until it is sent
+    try {
+      // The Reply menu and quote card are rendered by Teams: they need a tab that renders.
+      if (replyTo) { await ensureRendering(); await startQuotedReply(replyTo) }
+      ed = document.querySelector(S.editor)
+      const before = new Set([...document.querySelectorAll(S.message)].map(m => m.getAttribute('data-mid')))
+      if (files.length) {
+        const enough = () => document.querySelectorAll(S.fileWellItem).length >= files.length
+        let viaPicker = await attachViaPicker(files)
+        if (!viaPicker) {
+          await ensureRendering()
+          ed = document.querySelector(S.editor) ?? ed
+          ed.focus()
+          paste(ed, files)
+        }
+        let ok = await waitFor(enough, 30000)
+        if (!ok) {
+          // Teams may be paused (window hidden behind other apps): try to get it painting, wait again.
+          await ensureRendering().catch(() => {})
+          ok = await waitFor(enough, 30000)
+        }
+        if (!ok) {
+          sweepLateImages(sig.images, 180000)
+          throw new Error(`Teams did not attach the image(s) within 60s (${viaPicker ? 'upload' : 'paste'}; tab ${document.hidden ? 'hidden' : 'visible'}, window ${document.hasFocus() ? 'focused' : 'not focused'}). Nothing was sent; late images are removed automatically, so retrying is safe.`)
+        }
+        await sleep(3000) // Teams ignores Send while the attached image is still uploading
       }
-      await sleep(1500)
-    }
-    if (replyTo && !ed.querySelector('card')) throw new Error('Teams did not add the quoted message to the reply.')
-    if (text) {
-      ed.focus()
-      caretToEnd(ed)
-      await sleep(200)
-      paste(ed, text)
-      if (!await waitFor(() => editorText(ed).includes(norm(text)), 3000)) {
-        throw new Error(`Typing into the message box failed (box shows: ${editorText(ed).slice(0, 80)}).`)
+      if (replyTo && !ed.querySelector('card')) throw new Error('Teams did not add the quoted message to the reply.')
+      if (text) {
+        ed.focus()
+        caretToEnd(ed)
+        await sleep(200)
+        paste(ed, text)
+        if (!await waitFor(() => editorText(ed).includes(norm(text)), 3000)) {
+          throw new Error(`Typing into the message box failed (box shows: ${editorText(ed).slice(0, 80)}).`)
+        }
       }
+      await sleep(700)
+      const isSent = m => m.fromMe && !before.has(m.id)
+      const draftLeft = () => editorText(document.querySelector(S.editor) ?? ed) || document.querySelector(S.fileWellItem)
+      // Teams ignores a Send click while an attached image is still uploading (no visible sign of it);
+      // click again only while the draft is still there and nothing new of ours appeared (no double send).
+      for (let attempt = 0; attempt < (files.length ? 8 : 3); attempt++) {
+        const btn = await waitFor(() => { const b = document.querySelector(S.sendButton); return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b }, 5000)
+        if (!btn) throw new Error('Send button not available.')
+        btn.click()
+        if (await waitFor(() => !draftLeft() || scrapeMessages().some(isSent), 5000)) break
+      }
+      const sent = await waitFor(() => scrapeMessages().find(m => isSent(m)
+        && (!text || norm(m.text) === norm(text))
+        && (!files.length || (m.attachments ?? []).length >= files.length)
+        && (!replyTo || !!m.quote)), 30000)
+      if (!sent) throw new Error('Clicked Send but the message did not appear as sent within 30s. Check the Teams tab before retrying.')
+      setLeftover(item.chatId, null)
+      await pushSnapshot(true)
+      return { messageId: sent.id }
+    } catch (err) {
+      // Leave nothing half-built behind: clear what we put in the box, or the next send stops on it.
+      const now = document.querySelector(S.editor)
+      if (now && !draftEmpty(draftOf(now)) && isOurLeftover(item.chatId, draftOf(now))) await discardDraft().catch(() => {})
+      throw err
     }
-    await sleep(700)
-    const isSent = m => m.fromMe && !before.has(m.id)
-    const draftLeft = () => editorText(document.querySelector(S.editor) ?? ed) || document.querySelector(S.fileWellItem)
-    // Teams sometimes ignores a click that lands right after a paste/upload; click again only
-    // while the draft is still there and nothing new of ours has appeared (no double send).
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const btn = await waitFor(() => { const b = document.querySelector(S.sendButton); return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b }, 5000)
-      if (!btn) throw new Error('Send button not available.')
-      btn.click()
-      if (await waitFor(() => !draftLeft() || scrapeMessages().some(isSent), 4000)) break
-    }
-    const sent = await waitFor(() => scrapeMessages().find(m => isSent(m)
-      && (!text || norm(m.text) === norm(text))
-      && (!images.length || (m.attachments ?? []).length >= images.length)
-      && (!replyTo || !!m.quote)), 30000)
-    if (!sent) throw new Error('Clicked Send but the message did not appear as sent within 30s. Check the Teams tab before retrying.')
-    await pushSnapshot(true)
-    return { messageId: sent.id }
   }
 
   async function history(item) {

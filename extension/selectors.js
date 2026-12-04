@@ -34,6 +34,10 @@ window.TEAMS_SYNC_SELECTORS = {
   sendButton: '[data-tid$="MessageCommands-send"]', // newMessageCommands-send or sendMessageCommands-send
   fileWellItem: '[data-tid="file-well"] [role="group"]',
   fileWellRemove: '[data-tid="file-well"] button[aria-label="Remove"]',
+  attachMediaButton: '[data-tid$="MessageCommands-FilePickerWithImageIcon"]', // "Attach media"
+  uploadFromDevice: /upload from this device|from this device|tải lên từ thiết bị|thiết bị này/i, // menu item text
+  discardDraftButton: '[data-tid$="MessageCommands-discard-draft"]',
+  discardConfirm: /^(discard|hủy bỏ|bỏ)$/i, // confirm button text in the "Discard draft" dialog
   messageActions: '[data-tid="message-actions-container"]',
   messageActionsMore: '[data-tid="message-actions-more"]',
   quotedReplyMenuItem: '[data-tid="message-actions-quoted-reply"]',
