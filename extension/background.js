@@ -155,7 +155,11 @@ async function watchdog() {
     for (const t of tabs) if (t.autoDiscardable !== false) chrome.tabs.update(t.id, { autoDiscardable: false }).catch(() => {})
     let view
     try {
-      view = await call('/watchdog', { version: VERSION, tabs: tabs.length, lastAction, lastActionAt })
+      view = await call('/watchdog', {
+        version: VERSION, tabs: tabs.length, lastAction, lastActionAt,
+        tabState: tabs.map(t => ({ frozen: t.frozen, discarded: t.discarded, active: t.active, status: t.status, audible: t.audible,
+          contactAgo: lastContact.has(t.id) ? Math.round((Date.now() - lastContact.get(t.id)) / 1000) : null })),
+      })
     } catch {
       return // no bridge: no Claude client is running, nothing to serve
     }

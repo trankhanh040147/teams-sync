@@ -102,6 +102,9 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
       out.push(watchdogUp
         ? `watchdog: checked ${ago(s.lastWatchdog)} · ${w?.tabs ?? 0} Teams tab(s)${w?.lastAction ? ` · last action: ${w.lastAction} (${ago(w.lastActionAt ?? 0)})` : ''}`
         : 'watchdog: not reporting (Chrome closed, extension older than 0.3, or token not set)')
+      for (const t of w?.tabState ?? []) {
+        out.push(`  Teams tab state: ${t.frozen ? 'FROZEN by Chrome' : 'running'}${t.discarded ? ', discarded' : ''}${t.active ? ', active in its window' : ', background tab'}, ${t.status}${t.contactAgo != null ? `, last contact ${t.contactAgo}s ago` : ''}`)
+      }
       const warn: string[] = []
       // The process that owns the bridge keeps the code it started with until its Claude app/session restarts.
       if (!s.codeVersion || (s.diskVersion && s.codeVersion !== s.diskVersion)) {

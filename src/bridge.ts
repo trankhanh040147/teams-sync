@@ -27,7 +27,7 @@ export type TabDiag = {
   version?: string
 }
 
-export type WatchdogReport = { version?: string; tabs: number; lastAction?: string; lastActionAt?: number }
+export type WatchdogReport = { version?: string; tabs: number; lastAction?: string; lastActionAt?: number; tabState?: { frozen?: boolean; discarded?: boolean; active?: boolean; status?: string; audible?: boolean; contactAgo?: number | null }[] }
 
 export type CommandKind = 'send' | 'open' | 'history'
 export type CommandResult = { ok: boolean; error?: string; data?: any }
