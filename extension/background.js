@@ -151,6 +151,8 @@ async function watchdog() {
     const { token, autoOpen = true } = await chrome.storage.local.get(['token', 'autoOpen'])
     if (!token) return
     const tabs = await chrome.tabs.query({ url: 'https://teams.live.com/*' })
+    // The permission applies to pages loaded after it is set: reload Teams tabs once.
+    if (await keepTeamsUnfrozen()) for (const t of tabs) await reloadTab(t, 'notification permission granted', 0)
     // Keep Teams loaded: Memory Saver must not discard it.
     for (const t of tabs) if (t.autoDiscardable !== false) chrome.tabs.update(t.id, { autoDiscardable: false }).catch(() => {})
     let view
@@ -197,6 +199,21 @@ async function watchdog() {
     }
   } finally {
     running = false
+  }
+}
+
+// Chrome freezes background tabs (all JavaScript stops) unless the site may show notifications.
+// Allow notifications for teams.live.com only, so the Teams tab keeps running in the background.
+async function keepTeamsUnfrozen() {
+  try {
+    const { setting } = await chrome.contentSettings.notifications.get({ primaryUrl: 'https://teams.live.com/' })
+    if (setting === 'allow') return false
+    await chrome.contentSettings.notifications.set({ primaryPattern: 'https://teams.live.com/*', setting: 'allow' })
+    act('allowed notifications for teams.live.com (stops Chrome freezing the tab)')
+    return true
+  } catch (err) {
+    console.warn('[teams-sync] could not set the notification permission', err)
+    return false
   }
 }
 

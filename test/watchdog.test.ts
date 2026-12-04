@@ -8,8 +8,9 @@ import vm from 'node:vm'
 
 type Tab = { id: number; windowId: number; active: boolean; discarded?: boolean; status?: string; autoDiscardable?: boolean; url: string }
 
-function harness(opts: { tabs: Tab[]; view?: any; bridgeDown?: boolean; pong?: (id: number) => boolean | 'hang'; focused?: boolean; autoOpen?: boolean }) {
-  const calls = { reload: [] as number[], create: [] as any[], update: [] as any[], watchdogBodies: [] as any[], selfReload: 0 }
+function harness(opts: { tabs: Tab[]; view?: any; bridgeDown?: boolean; pong?: (id: number) => boolean | 'hang'; focused?: boolean; autoOpen?: boolean; notify?: string }) {
+  const calls = { reload: [] as number[], create: [] as any[], update: [] as any[], watchdogBodies: [] as any[], selfReload: 0, notifySet: [] as any[] }
+  let notify = opts.notify ?? 'allow'
   const stored: Record<string, any> = {}
   let onAlarm: ((a: any) => void) | undefined
   let onInstalled: ((d: any) => void) | undefined
@@ -40,6 +41,7 @@ function harness(opts: { tabs: Tab[]; view?: any; bridgeDown?: boolean; pong?: (
       },
     },
     windows: { get: async () => ({ focused: opts.focused ?? false }), update: async () => {} },
+    contentSettings: { notifications: { get: async () => ({ setting: notify }), set: async (d: any) => { calls.notifySet.push(d); notify = d.setting } } },
   }
   const fetch = async (url: string, init: any) => {
     if (opts.bridgeDown) throw new Error('ECONNREFUSED')
@@ -124,4 +126,14 @@ test('reloads itself once when a newer extension is on disk', async () => {
   const same = harness({ tabs: [teams(1)], pong: () => true, view: { tabAlive: true, urgent: false, extensionOnDisk: '0.4.0' } })
   await same.alarm()
   assert.equal(same.calls.selfReload, 0)
+})
+
+test('allows notifications for teams.live.com once and reloads Teams tabs so Chrome stops freezing them', async () => {
+  const h = harness({ tabs: [teams(1)], pong: () => true, notify: 'ask', view: { tabAlive: true, urgent: false } })
+  await h.alarm()
+  assert.equal(JSON.stringify(h.calls.notifySet), JSON.stringify([{ primaryPattern: 'https://teams.live.com/*', setting: 'allow' }]))
+  assert.deepEqual(h.calls.reload, [1])
+  await h.alarm() // already allowed: nothing more
+  assert.equal(h.calls.notifySet.length, 1)
+  assert.deepEqual(h.calls.reload, [1])
 })

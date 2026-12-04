@@ -120,7 +120,7 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
       }
       if (tabs.length > 1) warn.push(`${tabs.length} Teams tabs are open. Each one mirrors what it shows; close the extra ones so status and commands refer to one tab.`)
       for (const p of d?.problems ?? []) {
-        if (/notifications are not allowed/.test(p)) warn.push(`Chrome freezes the Teams tab in the background (JavaScript stops: no sync, no sending) unless teams.live.com may show notifications. Fix once: in the Teams tab click the icon left of the address → Notifications → Allow (current: ${d?.notify ?? '?'}). Until then the extension reloads a frozen tab, which adds delays.`)
+        if (/notifications are not allowed/.test(p)) warn.push(`Chrome freezes the Teams tab in the background (JavaScript stops: no sync, no sending) unless teams.live.com may show notifications. Extension 0.5.7+ allows it by itself (current: ${d?.notify ?? '?'}); otherwise: icon left of the address → Notifications → Allow. Until then the extension reloads a frozen tab, which adds delays.`)
         else if (/page hook not answering/.test(p)) warn.push(`Teams page: ${p}.`)
         else warn.push(`Teams page: ${p}. The Teams web UI may have changed; update extension/selectors.js.`)
       }
