@@ -179,7 +179,7 @@
     if (chat && !document.querySelector(S.viewport)) problems.push('message list not found')
     if (chat && !messages.length && document.querySelector('[data-tid="chat-pane-item"] [data-mid]')) problems.push('messages are on screen but none could be read')
     if (chat && !document.querySelector(S.editor)) problems.push('message box not found')
-    if (!document.documentElement.hasAttribute('data-teams-sync-hook')) problems.push('page hook not loaded (mentions and image upload need it): reload the Teams tab')
+    if (!hookAlive()) problems.push('page hook not answering (it is injected on the next send; if this stays, reload the Teams tab)')
     return { url: location.href, tab: TAB, visible: !document.hidden, openChatId: chat?.chatId ?? null, messagesOnScreen: messages.length, problems, version: VERSION }
   }
 
@@ -340,10 +340,28 @@
 
   // Asks page-hook.js (page world, sees the editor object) to write the message into the editor.
   // The hook answers synchronously inside dispatchEvent.
-  // Request and answer travel as DOM attributes (both worlds see the DOM; event.detail does not cross).
-  function composeViaHook(segments) {
+  // The page hook (page-hook.js, page world) is declared in the manifest, but Chrome does not
+  // always inject it into the Teams page. Check it live; if it does not answer, ask the service
+  // worker to inject it now (chrome.scripting, world MAIN).
+  function hookAlive() {
     const root = document.documentElement
-    if (!root.hasAttribute('data-teams-sync-hook')) return { ok: false, error: 'page hook not loaded (reload the Teams tab)' }
+    root.removeAttribute('data-teams-sync-pong')
+    document.dispatchEvent(new Event('teams-sync-ping'))
+    const ok = root.hasAttribute('data-teams-sync-pong')
+    root.removeAttribute('data-teams-sync-pong')
+    return ok
+  }
+  async function ensureHook() {
+    if (hookAlive()) return true
+    const r = await bg({ type: 'inject-hook' })
+    if (!r?.ok) log('hook injection failed', r?.error)
+    return hookAlive()
+  }
+
+  // Request and answer travel as DOM attributes (both worlds see the DOM; event.detail does not cross).
+  async function composeViaHook(segments) {
+    const root = document.documentElement
+    if (!await ensureHook()) return { ok: false, error: 'the page hook could not be loaded into the Teams tab' }
     const id = crypto.randomUUID()
     root.removeAttribute('data-teams-sync-compose-result')
     root.setAttribute('data-teams-sync-compose', JSON.stringify({ id, segments }))
@@ -428,7 +446,7 @@
   // Attach through Teams' own "Attach media → Upload from this device" input (see page-hook.js).
   async function attachViaPicker(files) {
     const btn = document.querySelector(S.attachMediaButton)
-    if (!btn) return false
+    if (!btn || !await ensureHook()) return false
     for (const e of document.querySelectorAll('[data-teams-sync-picked]')) e.removeAttribute('data-teams-sync-picked')
     const root = document.documentElement
     root.setAttribute('data-teams-sync-pick', '1')
@@ -494,7 +512,7 @@
       if (replyTo && !ed.querySelector('card')) throw new Error('Teams did not add the quoted message to the reply.')
       if (text) {
         const segs = segments.length ? segments : [{ text }]
-        const composed = composeViaHook(segs)
+        const composed = await composeViaHook(segs)
         if (!composed.ok) {
           if (segs.some(sg => sg.mention)) throw new Error(`Could not add the @mention: ${composed.error}`)
           ed.focus()

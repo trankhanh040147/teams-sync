@@ -3,6 +3,8 @@
 // <input type=file> is marked so the content script can hand it the files directly. This attaches
 // images through Teams' own upload path, which works without window focus (paste does not).
 (() => {
+  if (window.__teamsSyncPickHook) return
+  window.__teamsSyncPickHook = true
   const ARM = 'data-teams-sync-pick'
   const MARK = 'data-teams-sync-picked'
   const take = input => {
@@ -27,13 +29,16 @@
 // Data goes through DOM attributes, not CustomEvent.detail: Chrome does not carry detail across the
 // content script's isolated world and this page world (it arrives as null).
 (() => {
-  const root = document.documentElement
-  root.setAttribute('data-teams-sync-hook', '1') // lets the content script report that the hook is loaded
-  const reply = (id, ok, error) => root.setAttribute('data-teams-sync-compose-result', JSON.stringify({ id, ok, error }))
+  if (window.__teamsSyncComposeHook) return
+  window.__teamsSyncComposeHook = true
+  const root = () => document.documentElement
+  // Live check: the content script asks, the hook answers on the spot.
+  document.addEventListener('teams-sync-ping', () => root().setAttribute('data-teams-sync-pong', '1'))
+  const reply = (id, ok, error) => root().setAttribute('data-teams-sync-compose-result', JSON.stringify({ id, ok, error }))
   document.addEventListener('teams-sync-compose', () => {
     let req
-    try { req = JSON.parse(root.getAttribute('data-teams-sync-compose') || '') } catch { return }
-    root.removeAttribute('data-teams-sync-compose')
+    try { req = JSON.parse(root().getAttribute('data-teams-sync-compose') || '') } catch { return }
+    root().removeAttribute('data-teams-sync-compose')
     try {
       const ed = document.querySelector('[data-tid="ckeditor"][contenteditable="true"]')
       const editor = ed && ed.ckeditorInstance

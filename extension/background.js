@@ -54,6 +54,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       // Exact timer for a background tab (its own timers are throttled by Chrome).
       case 'sleep': return new Promise(r => setTimeout(r, Math.max(0, Math.min(Number(msg.ms) || 0, 60_000))))
+      // Injects page-hook.js into the Teams page's own world when the manifest injection did not run.
+      case 'inject-hook': {
+        if (tabId === undefined) throw new Error('no tab')
+        await chrome.scripting.executeScript({ target: { tabId }, files: ['page-hook.js'], world: 'MAIN', injectImmediately: true })
+        return true
+      }
       case 'progress': return call(`/outbox/${msg.id}/progress`, {})
       case 'done': return call(`/outbox/${msg.id}`, { ok: msg.ok, error: msg.error, data: msg.data })
       case 'health': return call('/health')
