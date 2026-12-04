@@ -33,6 +33,7 @@ window.TEAMS_SYNC_SELECTORS = {
   editor: '[data-tid="ckeditor"][contenteditable="true"]',
   sendButton: '[data-tid$="MessageCommands-send"]', // newMessageCommands-send or sendMessageCommands-send
   fileWellItem: '[data-tid="file-well"] [role="group"]',
+  fileWellRemove: '[data-tid="file-well"] button[aria-label="Remove"]',
   messageActions: '[data-tid="message-actions-container"]',
   messageActionsMore: '[data-tid="message-actions-more"]',
   quotedReplyMenuItem: '[data-tid="message-actions-quoted-reply"]',

@@ -19,6 +19,8 @@ export type IngestChat = {
 }
 export type TabDiag = {
   url?: string
+  tab?: string
+  visible?: boolean
   openChatId?: string | null
   messagesOnScreen?: number
   problems?: string[]
@@ -40,6 +42,10 @@ type OutboxItem = {
 }
 
 const CLAIM_TIMEOUT_MS = 30_000
+// A visible tab that polled this recently is still there (it re-polls right after each answer).
+const VISIBLE_TAB_GRACE_MS = 5_000
+// A tab not heard from for this long is gone.
+const TAB_GONE_MS = 90_000
 const MAX_FILE_BYTES = 25 * 1024 * 1024
 const IMAGE_EXT: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
 const SENDABLE: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
@@ -50,7 +56,7 @@ export function bridgeToken(cfg: Config): string {
   return readFileSync(file, 'utf8').trim()
 }
 
-export const COMMAND_TIMEOUT: Record<CommandKind, number> = { send: 60_000, open: 30_000, history: 300_000 }
+export const COMMAND_TIMEOUT: Record<CommandKind, number> = { send: 120_000, open: 30_000, history: 300_000 }
 
 export class Bridge {
   #cfg: Config
@@ -61,7 +67,9 @@ export class Bridge {
   #server: Server | undefined
   status = { startedAt: Date.now(), lastPoll: 0, lastIngest: 0, waiting: 0, diag: undefined as TabDiag | undefined }
   // Long-poll waiters from Teams tabs; woken when a command is queued.
-  #waiters = new Set<() => void>()
+  #waiters = new Map<() => void, string>()
+  // Teams tabs by page-load id: whether the user is looking at it, when it last talked, what it shows.
+  #tabs = new Map<string, { visible: boolean; seen: number; diag?: TabDiag }>()
 
   constructor(cfg: Config, store: Store) {
     this.#cfg = cfg
@@ -153,8 +161,35 @@ export class Bridge {
           : 'No Teams tab picked the command up. Is a teams.live.com tab open with the teams-sync extension enabled? (teams_status shows details)' })
       }, COMMAND_TIMEOUT[kind])
       this.#outbox.set(id, { id, kind, chatId, chatName: chat.name, payload, createdAt: Date.now(), done: r => { clearTimeout(timer); resolve(r) } })
-      for (const wake of this.#waiters) wake()
+      for (const wake of this.#waiters.keys()) wake()
     })
+  }
+
+  #touchTab(tab: string | null, visible: boolean | undefined, diag?: TabDiag): void {
+    if (!tab) return
+    const prev = this.#tabs.get(tab)
+    this.#tabs.set(tab, { visible: visible ?? prev?.visible ?? true, seen: Date.now(), diag: diag ?? prev?.diag })
+    const now = Date.now()
+    for (const [id, t] of this.#tabs) if (now - t.seen > TAB_GONE_MS && ![...this.#waiters.values()].includes(id)) this.#tabs.delete(id)
+  }
+
+  // Commands drive the Teams UI, which Chrome slows down in a background tab: a hidden tab gets
+  // work only when no visible tab is around to take it.
+  #mayTake(tab: string | null): boolean {
+    if (!tab || this.#tabs.get(tab)?.visible !== false) return true
+    const now = Date.now()
+    const waiting = new Set(this.#waiters.values())
+    for (const [id, t] of this.#tabs) if (id !== tab && t.visible && (waiting.has(id) || now - t.seen < VISIBLE_TAB_GRACE_MS)) return false
+    return true
+  }
+
+  #shownDiag(): TabDiag | undefined {
+    let best: { visible: boolean; seen: number; diag?: TabDiag } | undefined
+    for (const t of this.#tabs.values()) {
+      if (!t.diag) continue
+      if (!best || (t.visible && !best.visible) || (t.visible === best.visible && t.seen > best.seen)) best = t
+    }
+    return best?.diag ?? this.status.diag
   }
 
   // Reads files for a send command; only images are supported by the Teams paste path.
@@ -198,7 +233,11 @@ export class Bridge {
   }
 
   statusReport() {
-    return { ...this.status, now: Date.now(), pending: this.#outbox.size }
+    const now = Date.now()
+    const waiting = new Set(this.#waiters.values())
+    const tabs = [...this.#tabs].filter(([id, t]) => waiting.has(id) || now - t.seen < TAB_GONE_MS)
+      .map(([, t]) => ({ visible: t.visible, openChatId: t.diag?.openChatId ?? null }))
+    return { ...this.status, diag: this.#shownDiag(), tabs, now, pending: this.#outbox.size }
   }
 
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -214,7 +253,10 @@ export class Bridge {
     if (route === 'GET /status') return json(res, 200, this.statusReport())
     if (route === 'POST /ingest') {
       const body = await readJson(req) as { chats: IngestChat[]; diag?: TabDiag }
-      if (body.diag) this.status.diag = body.diag
+      if (body.diag) {
+        this.status.diag = body.diag
+        this.#touchTab(body.diag.tab ?? null, body.diag.visible, body.diag)
+      }
       return json(res, 200, this.ingest(body.chats ?? []))
     }
     if (route === 'POST /file') return json(res, 200, { file: this.saveFile(await readJson(req) as any) })
@@ -222,20 +264,31 @@ export class Bridge {
       // ?wait=N holds the request up to N seconds until a command arrives. Background tabs get
       // their timers throttled by Chrome, but a pending request answers as soon as work exists.
       this.status.lastPoll = Date.now()
-      let items = this.#pending()
+      const tab = url.searchParams.get('tab')
+      const visible = url.searchParams.has('visible') ? url.searchParams.get('visible') === '1' : undefined
+      this.#touchTab(tab, visible)
+      const take = () => (this.#mayTake(tab) ? this.#pending() : [])
+      let items = take()
       const wait = Math.min(Number(url.searchParams.get('wait') ?? 0), 25) * 1000
-      if (!items.length && wait > 0) {
+      const until = Date.now() + wait
+      // A hidden tab woken while a visible one takes the work goes back to waiting.
+      while (!items.length && !res.destroyed && Date.now() < until) {
         this.status.waiting++
         await new Promise<void>(resolve => {
-          const wake = () => { clearTimeout(t); this.#waiters.delete(wake); resolve() }
-          const t = setTimeout(wake, wait)
-          this.#waiters.add(wake)
+          const wake = () => { clearTimeout(t); this.#waiters.delete(wake); res.off('close', wake); resolve() }
+          const t = setTimeout(wake, until - Date.now())
+          this.#waiters.set(wake, tab ?? '')
           res.once('close', wake) // client went away
         })
         this.status.waiting--
         this.status.lastPoll = Date.now()
-        items = res.destroyed ? [] : this.#pending()
+        this.#touchTab(tab, undefined)
+        if (res.destroyed) break
+        // Let a visible tab woken by the same command claim it first.
+        if (!this.#mayTake(tab)) continue
+        items = this.#pending()
       }
+      if (res.destroyed) items = []
       if (res.destroyed) return
       return json(res, 200, { items })
     }

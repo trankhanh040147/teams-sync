@@ -149,6 +149,30 @@ test('browser bridge: ingest, push, send round-trip through the outbox', async (
     await ext(`/outbox/${polled.items[0].id}`, { ok: true })
     await quick
 
+    // Two tabs: the one in front takes the command; the background one keeps waiting.
+    const hiddenPoll = ext('/outbox?wait=3&tab=bg&visible=0').then(r => r.json())
+    const frontPoll = ext('/outbox?wait=20&tab=front&visible=1').then(r => r.json())
+    await sleep(300)
+    const toFront = client.callTool({ name: 'teams_send', arguments: { chat: CHAT, text: 'front' } })
+    const fromFront = await frontPoll
+    assert.equal(fromFront.items[0].payload.text, 'front')
+    assert.deepEqual((await hiddenPoll).items, [], 'background tab leaves the command to the visible one')
+    await ext(`/outbox/${fromFront.items[0].id}`, { ok: true })
+    await toFront
+    const twoTabs = ((await client.callTool({ name: 'teams_status', arguments: {} })) as any).content[0].text
+    assert.match(twoTabs, /Teams tabs: 2 \(1 in front\)/)
+    assert.match(twoTabs, /2 Teams tabs are open/)
+
+    // Only a background tab left (the visible one stopped polling): it takes the command.
+    await sleep(5200)
+    const loneHidden = ext('/outbox?wait=20&tab=bg&visible=0').then(r => r.json())
+    await sleep(300)
+    const toHidden = client.callTool({ name: 'teams_send', arguments: { chat: CHAT, text: 'bg' } })
+    const fromHidden = await loneHidden
+    assert.equal(fromHidden.items[0].payload.text, 'bg')
+    await ext(`/outbox/${fromHidden.items[0].id}`, { ok: true })
+    await toHidden
+
     const unknown: any = await client.callTool({ name: 'teams_send', arguments: { chat: 'nope', text: 'x' } })
     assert.match(unknown.content[0].text, /No synced chat matches "nope"/)
   } finally {

@@ -6,7 +6,8 @@
   const S = window.TEAMS_SYNC_SELECTORS
   const VERSION = chrome.runtime.getManifest().version
   const log = (...a) => console.debug('[teams-sync]', ...a)
-  const sleep = ms => new Promise(r => setTimeout(r, ms))
+  // One id per page load, so the bridge can tell several Teams tabs apart.
+  const TAB = crypto.randomUUID()
   const clean = s => (s || '').replace(/[⁠​]/g, '')
   const norm = s => clean(s).replace(/\s+/g, ' ').trim()
 
@@ -18,6 +19,15 @@
       resolve({ ok: false, error: String(err) })
     }
   })
+
+  // Chrome throttles timers in a background tab, after a few minutes down to one wake-up a minute,
+  // so a 150ms poll inside a command could sleep past its whole deadline. The extension's service
+  // worker keeps exact timers: a hidden tab sleeps there.
+  const timerSleep = ms => new Promise(r => setTimeout(r, ms))
+  async function sleep(ms) {
+    if (document.hidden && (await bg({ type: 'sleep', ms }))?.ok) return
+    return timerSleep(ms)
+  }
 
   const myMri = () => document.querySelector(S.meAvatar)?.outerHTML.match(/8:[a-z]+:[^"/&\s]+/)?.[0] ?? null
 
@@ -149,7 +159,7 @@
     if (chat && !document.querySelector(S.viewport)) problems.push('message list not found')
     if (chat && !messages.length && document.querySelector('[data-tid="chat-pane-item"] [data-mid]')) problems.push('messages are on screen but none could be read')
     if (chat && !document.querySelector(S.editor)) problems.push('message box not found')
-    return { url: location.href, openChatId: chat?.chatId ?? null, messagesOnScreen: messages.length, problems, version: VERSION }
+    return { url: location.href, tab: TAB, visible: !document.hidden, openChatId: chat?.chatId ?? null, messagesOnScreen: messages.length, problems, version: VERSION }
   }
 
   // ---- snapshots ------------------------------------------------------------------------------
@@ -214,18 +224,51 @@
   new MutationObserver(snapshotSoon).observe(document.body, { subtree: true, childList: true, characterData: true })
 
   // ---- commands -------------------------------------------------------------------------------
-  async function waitFor(fn, ms) {
-    const end = Date.now() + ms
-    for (;;) {
-      const v = fn()
-      if (v) return v
-      if (Date.now() > end) return null
-      await sleep(150)
-    }
+  // Resolves as soon as fn() is truthy: re-checked on every DOM change (observers are not throttled
+  // in background tabs) and on a short tick; checked once more at the deadline, so a late tick
+  // never reports a timeout for a condition that already holds.
+  function waitFor(fn, ms) {
+    return new Promise(resolve => {
+      const end = Date.now() + ms
+      let done = false
+      let queued = false
+      const finish = v => { if (done) return; done = true; obs.disconnect(); resolve(v) }
+      const check = () => { const v = fn(); if (v) finish(v); return v }
+      const obs = new MutationObserver(() => {
+        if (done || queued) return
+        queued = true
+        queueMicrotask(() => { queued = false; if (!done) check() })
+      })
+      if (check()) return
+      obs.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+      ;(async () => {
+        while (!done) {
+          await sleep(Math.min(250, Math.max(0, end - Date.now())))
+          if (done || check()) return
+          if (Date.now() >= end) return finish(null)
+        }
+      })()
+    })
+  }
+
+  // Teams renders on animation frames, which Chrome stops in a tab you cannot see: a click there
+  // changes nothing on screen until the tab is shown. Before a command that must change the page,
+  // check that frames run; if not, bring the tab to the front.
+  const framesRun = () => new Promise(resolve => {
+    let done = false
+    requestAnimationFrame(() => { done = true; resolve(true) })
+    sleep(1000).then(() => { if (!done) { done = true; resolve(false) } })
+  })
+  async function ensureRendering() {
+    if (await framesRun()) return
+    await bg({ type: 'front' })
+    for (let i = 0; i < 3; i++) if (await framesRun()) return
+    throw new Error('The Teams tab is not rendering (Chrome pauses tabs you cannot see). Bring the Teams window to the front and retry.')
   }
 
   async function openChat(chatId) {
     if (currentChat()?.chatId === chatId && document.querySelector(S.editor)) return
+    await ensureRendering()
     const title = document.getElementById(S.sidebarTitlePrefix + chatId)
     if (!title) throw new Error('Chat is not in the Teams sidebar. Scroll the chat list in the Teams tab (or search it there) and open it once.')
     title.closest(S.sidebarItem)?.click()
@@ -285,14 +328,21 @@
     let ed = document.querySelector(S.editor)
     if (!ed) throw new Error('Message box not found.')
     if (editorText(ed) || ed.querySelector('card') || document.querySelector(S.fileWellItem)) throw new Error('The chat has an unsent draft in the message box; not overwriting it.')
-    if (replyTo) await startQuotedReply(replyTo)
+    // The Reply menu and quote card are rendered by Teams: they need a tab that renders.
+    if (replyTo) { await ensureRendering(); await startQuotedReply(replyTo) }
     ed = document.querySelector(S.editor)
     const before = new Set([...document.querySelectorAll(S.message)].map(m => m.getAttribute('data-mid')))
     ed.focus()
     if (images.length) {
+      // Teams attaches a pasted image only while it renders (text is fine in the background).
+      await ensureRendering()
+      ed = document.querySelector(S.editor) ?? ed
+      ed.focus()
       paste(ed, images.map(b64ToFile))
-      if (!await waitFor(() => document.querySelectorAll(S.fileWellItem).length >= images.length, 10000)) {
-        throw new Error('Teams did not accept the image(s).')
+      // On failure remove what was attached, or the next send would carry it a second time.
+      if (!await waitFor(() => document.querySelectorAll(S.fileWellItem).length >= images.length, 20000)) {
+        for (const b of document.querySelectorAll(S.fileWellRemove)) b.click()
+        throw new Error(`Teams did not accept the image(s) (tab ${document.hidden ? 'hidden' : 'visible'}, window ${document.hasFocus() ? 'focused' : 'not focused'}).`)
       }
       await sleep(1500)
     }
@@ -329,6 +379,7 @@
   async function history(item) {
     const { until, maxScrolls = 40 } = item.payload ?? {}
     await openChat(item.chatId)
+    await ensureRendering()
     const vp = document.querySelector(S.viewport)
     if (!vp) throw new Error('Message list not found.')
     const oldest = () => scrapeMessages()[0]?.time
@@ -356,7 +407,7 @@
   // when this tab is in the background. Only the retry delay after an error uses a timer.
   async function pollLoop() {
     for (;;) {
-      const r = await bg({ type: 'outbox', wait: 25 })
+      const r = await bg({ type: 'outbox', wait: 25, tab: TAB, visible: !document.hidden })
       if (!r?.ok) { await sleep(3000); continue }
       await runItems(r.data.items)
     }
@@ -378,6 +429,8 @@
   }
 
   pollLoop()
+  // The bridge sends commands to the tab you are looking at: report visibility changes right away.
+  document.addEventListener('visibilitychange', () => pushSnapshot(true).catch(err => log('snapshot failed', err)))
   setTimeout(() => pushSnapshot(true), 1500)
   // Resend a full snapshot now and then so the bridge recovers after it restarts.
   setInterval(() => pushSnapshot(true), 60_000)

@@ -87,7 +87,7 @@ Chats are matched by id or by name fragment (case and accents ignored).
 
 ## Limits
 
-- The Teams tab must stay open (background is fine). Only chats you opened in the tab are mirrored in full; others show their sidebar preview until opened (`teams_open_chat`).
+- The Teams tab must stay open (background is fine: a background tab waits on the extension's timers, which Chrome does not throttle). Keep one Teams tab; with several, commands go to the one in front. Sending an image brings the Teams tab to the front, since Teams ignores images pasted into a hidden tab. Only chats you opened in the tab are mirrored in full; others show their sidebar preview until opened (`teams_open_chat`).
 - Sending: no real @mentions (Teams creates mention chips only from real keystrokes), no non-image files. Quote-replies need the quoted message on screen.
 - The extension drives the Teams web UI, not a supported API. When Teams changes its page, fix `extension/selectors.js` (`teams_status` names the broken part). Use it on your own account only.
 - Claude Code channels are a research preview; orgs can disable them. Tools and files keep working without them.

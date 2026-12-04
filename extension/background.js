@@ -33,7 +33,22 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     switch (msg.type) {
       case 'ingest': return call('/ingest', { chats: msg.chats, diag: msg.diag })
       case 'file': return call('/file', msg.body)
-      case 'outbox': return call(`/outbox${msg.wait ? `?wait=${msg.wait}` : ''}`)
+      case 'outbox': {
+        const q = new URLSearchParams()
+        if (msg.wait) q.set('wait', String(msg.wait))
+        if (msg.tab) q.set('tab', msg.tab)
+        if (msg.visible !== undefined) q.set('visible', msg.visible ? '1' : '0')
+        return call(`/outbox${q.size ? `?${q}` : ''}`)
+      }
+      // Brings the calling Teams tab to the front (Teams only processes pasted images in a visible tab).
+      case 'front': {
+        if (tabId === undefined) throw new Error('no tab')
+        const tab = await chrome.tabs.update(tabId, { active: true })
+        await chrome.windows.update(tab.windowId, { focused: true })
+        return true
+      }
+      // Exact timer for a background tab (its own timers are throttled by Chrome).
+      case 'sleep': return new Promise(r => setTimeout(r, Math.max(0, Math.min(Number(msg.ms) || 0, 60_000))))
       case 'done': return call(`/outbox/${msg.id}`, { ok: msg.ok, error: msg.error, data: msg.data })
       case 'health': return call('/health')
       default: throw new Error(`unknown message ${msg.type}`)
@@ -49,7 +64,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       reply({ ok: true, data })
     },
     err => {
-      if (msg.type !== 'health') badge(tabId, 'off', `bridge unreachable: ${err.message ?? err}`)
+      if (msg.type !== 'health' && msg.type !== 'sleep') badge(tabId, 'off', `bridge unreachable: ${err.message ?? err}`)
       reply({ ok: false, error: String(err.message ?? err) })
     },
   )

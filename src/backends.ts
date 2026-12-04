@@ -75,6 +75,9 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
         `bridge: listening on 127.0.0.1:${cfg.bridgePort} · up ${Math.round((s.now - s.startedAt) / 60000)} min · pending commands ${s.pending}`,
         `extension: ${s.waiting ? `connected (${s.waiting} tab${s.waiting > 1 ? 's' : ''} waiting for commands)` : `last poll ${ago(s.lastPoll)}`} · last snapshot ${ago(s.lastIngest)}`,
       ]
+      const tabs = s.tabs ?? []
+      const shown = tabs.filter(t => t.visible).length
+      if (tabs.length) out.push(`Teams tabs: ${tabs.length} (${shown} in front) · commands go to the tab in front, else to a background one`)
       const d = s.diag
       if (d) {
         const open = d.openChatId ? store.chat(d.openChatId)?.name ?? d.openChatId : 'none'
@@ -82,6 +85,7 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
       }
       const warn: string[] = []
       if (!s.waiting && (!s.lastPoll || Date.now() - s.lastPoll > 60_000)) warn.push('No Teams tab is talking to the bridge. Open https://teams.live.com in Chrome with the teams-sync extension enabled (reload the tab after installing/reloading the extension), and check the token in the extension options.')
+      if (tabs.length > 1) warn.push(`${tabs.length} Teams tabs are open. Each one mirrors what it shows; close the extra ones so status and commands refer to one tab.`)
       for (const p of d?.problems ?? []) warn.push(`Teams page: ${p}. The Teams web UI may have changed; update extension/selectors.js.`)
       out.push(warn.length ? `warnings:\n- ${warn.join('\n- ')}` : 'warnings: none')
       return out
