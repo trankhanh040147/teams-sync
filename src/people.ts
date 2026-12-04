@@ -30,10 +30,19 @@ export function knownPeople(store: Store): Map<string, Person> {
 export function resolvePerson(store: Store, chatId: string, query: string): Person {
   const q = fold(query)
   const all = [...knownPeople(store).values()]
+  // Best match tier wins: whole name, then every typed word starting a word of the name
+  // ("Hà" -> "Ha Danh Son", not "Khánh"), then plain substring.
+  const words = (x: string) => fold(x).split(/[^a-z0-9]+/).filter(Boolean)
+  const qw = words(query)
+  const tier = (p: Person) => {
+    if (fold(p.name) === q) return 3
+    const nw = words(p.name)
+    if (qw.length && qw.every(w => nw.some(n => n.startsWith(w)))) return 2
+    return fold(p.name).includes(q) ? 1 : 0
+  }
   const pick = (pool: Person[]) => {
-    const exact = pool.filter(p => fold(p.name) === q)
-    if (exact.length === 1) return exact
-    return pool.filter(p => fold(p.name).includes(q))
+    const best = Math.max(0, ...pool.map(tier))
+    return best ? pool.filter(p => tier(p) === best) : []
   }
   let hits = pick(all.filter(p => p.chats.has(chatId)))
   if (!hits.length) hits = pick(all)
