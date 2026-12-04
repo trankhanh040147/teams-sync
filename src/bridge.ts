@@ -432,13 +432,24 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 // Used by the CLI and by follower MCP processes to reach the process that owns the bridge.
-export async function bridgeRequest(cfg: Config, path: string, body?: unknown): Promise<any> {
-  const res = await fetch(`http://127.0.0.1:${cfg.bridgePort}${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { 'content-type': 'application/json', 'x-teams-sync-token': bridgeToken(cfg) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }).catch(() => { throw new Error(`teams-sync bridge is not running on 127.0.0.1:${cfg.bridgePort}`) })
-  return res.json()
+// Retries while nothing listens: right after an update the bridge moves to the new worker, which
+// takes a few seconds. A refused connection means the request never arrived, so a retry is safe.
+export async function bridgeRequest(cfg: Config, path: string, body?: unknown, waitMs = 15_000): Promise<any> {
+  const end = Date.now() + waitMs
+  for (;;) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${cfg.bridgePort}${path}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { 'content-type': 'application/json', 'x-teams-sync-token': bridgeToken(cfg) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return await res.json()
+    } catch (err) {
+      const refused = /ECONNREFUSED|fetch failed/i.test(String((err as any)?.cause?.code ?? (err as Error).message))
+      if (!refused || Date.now() > end) throw new Error(`teams-sync bridge is not running on 127.0.0.1:${cfg.bridgePort}`)
+      await new Promise(r => setTimeout(r, 500))
+    }
+  }
 }
 
 export function commandViaBridge(cfg: Config, kind: CommandKind, chatId: string, payload?: any): Promise<CommandResult> {

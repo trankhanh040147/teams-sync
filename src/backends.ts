@@ -64,12 +64,12 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
     },
     async want(leader) {
       if (leader) bridge.want()
-      else await bridgeRequest(cfg, '/want', {}).catch(() => {})
+      else await bridgeRequest(cfg, '/want', {}, 0).catch(() => {})
     },
     // A note for read results when the mirror may be behind because no Teams tab is connected.
     async staleNote(leader) {
       let s: ReturnType<Bridge['statusReport']>
-      try { s = leader ? bridge.statusReport() : await bridgeRequest(cfg, '/status') } catch { return 'Note: the teams-sync bridge is not reachable, so these messages may be out of date.' }
+      try { s = leader ? bridge.statusReport() : await bridgeRequest(cfg, '/status', undefined, 2000) } catch { return 'Note: the teams-sync bridge is not reachable, so these messages may be out of date.' }
       if (s.waiting || (s.lastPoll && s.now - s.lastPoll < 60_000)) return undefined
       const since = s.lastIngest ? `since ${Math.round((s.now - s.lastIngest) / 60000)} min ago` : 'yet'
       return s.lastWatchdog && s.now - s.lastWatchdog < 90_000
@@ -81,7 +81,7 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
     async status(leader) {
       let s: ReturnType<Bridge['statusReport']>
       try {
-        s = leader ? bridge.statusReport() : await bridgeRequest(cfg, '/status')
+        s = leader ? bridge.statusReport() : await bridgeRequest(cfg, '/status', undefined, 5000)
       } catch (err) {
         return [`bridge: NOT reachable on 127.0.0.1:${cfg.bridgePort} (${(err as Error).message})`, 'fix: start an MCP client with the teams server (Claude Code / Claude Desktop) or run `teams-sync sync`.']
       }
