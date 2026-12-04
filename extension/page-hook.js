@@ -2,7 +2,7 @@
 // with input.click(); while the content script has armed the flag, that click is swallowed and the
 // <input type=file> is marked so the content script can hand it the files directly. This attaches
 // images through Teams' own upload path, which works without window focus (paste does not).
-(() => {
+;(() => {
   if (window.__teamsSyncPickHook) return
   window.__teamsSyncPickHook = true
   const ARM = 'data-teams-sync-pick'
@@ -20,7 +20,7 @@
   HTMLInputElement.prototype.click = function () { if (take(this)) return; return click.call(this) }
   const showPicker = HTMLInputElement.prototype.showPicker
   if (showPicker) HTMLInputElement.prototype.showPicker = function () { if (take(this)) return; return showPicker.call(this) }
-})()
+})();
 
 // Writes the message straight into Teams' editor model (CKEditor 5): text, line breaks and real
 // @mentions (the same elements Teams creates when you pick someone from the @ list, so the
@@ -28,7 +28,7 @@
 // with a 'teams-sync-compose' event and gets the answer as 'teams-sync-compose-done'.
 // Data goes through DOM attributes, not CustomEvent.detail: Chrome does not carry detail across the
 // content script's isolated world and this page world (it arrives as null).
-(() => {
+;(() => {
   if (window.__teamsSyncComposeHook) return
   window.__teamsSyncComposeHook = true
   const root = () => document.documentElement
@@ -78,4 +78,4 @@
       reply(req.id, false, String(err && err.message || err))
     }
   })
-})()
+})();
