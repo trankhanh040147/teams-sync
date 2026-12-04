@@ -58,7 +58,7 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
     onEvent: fn => bridge.onEvent(fn),
     async send(chatId, text, opts, leader) {
       const images = Bridge.loadFiles(opts.images)
-      const r = await run('send', chatId, { text, replyTo: opts.replyTo, images }, leader)
+      const r = await run('send', chatId, { text, segments: opts.segments, replyTo: opts.replyTo, images }, leader)
       if (!r.ok) throw new Error(r.error ?? 'send failed')
       return 'sent (the Teams tab confirmed the message appeared in the chat)'
     },

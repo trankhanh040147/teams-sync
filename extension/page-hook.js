@@ -19,3 +19,53 @@
   const showPicker = HTMLInputElement.prototype.showPicker
   if (showPicker) HTMLInputElement.prototype.showPicker = function () { if (take(this)) return; return showPicker.call(this) }
 })()
+
+// Writes the message straight into Teams' editor model (CKEditor 5): text, line breaks and real
+// @mentions (the same elements Teams creates when you pick someone from the @ list, so the
+// person gets notified). No typing, paste or window focus involved. The content script asks
+// with a 'teams-sync-compose' event and gets the answer as 'teams-sync-compose-done'.
+(() => {
+  const reply = (id, ok, error) => document.dispatchEvent(new CustomEvent('teams-sync-compose-done', { detail: JSON.stringify({ id, ok, error }) }))
+  document.addEventListener('teams-sync-compose', e => {
+    let req
+    try { req = JSON.parse(e.detail) } catch { return }
+    try {
+      const ed = document.querySelector('[data-tid="ckeditor"][contenteditable="true"]')
+      const editor = ed && ed.ckeditorInstance
+      if (!editor) throw new Error('Teams editor not found')
+      const schema = editor.model.schema
+      if (req.segments.some(s => s.mention) && !(schema.isRegistered('readonly-mention') && schema.isRegistered('mention'))) {
+        throw new Error('this Teams version has no mention element in its editor')
+      }
+      editor.model.change(w => {
+        const root = editor.model.document.getRoot()
+        // Write after everything already there (e.g. the quote card of a reply).
+        let p = null
+        for (const child of root.getChildren()) if (child.is('element', 'paragraph')) p = child
+        if (!p) { p = w.createElement('paragraph'); w.append(p, root) }
+        const attrs = Object.fromEntries(p.getAttributes())
+        for (const seg of req.segments) {
+          if (seg.mention) {
+            const wrap = w.createElement('readonly-mention', { itemscope: '', itemtype: 'http://schema.skype.com/Mention', itemid: '0' })
+            const m = w.createElement('mention', { mri: seg.mention.mri, type: 'person', itemscope: '', 'aria-label': seg.mention.name })
+            w.insertText(seg.mention.name, m)
+            w.append(m, wrap)
+            w.insert(wrap, p, 'end')
+            continue
+          }
+          seg.text.split('\n').forEach((line, i) => {
+            if (i > 0) { const np = w.createElement('paragraph', attrs); w.insert(np, p, 'after'); p = np }
+            if (line) w.insertText(line, p, 'end')
+          })
+        }
+        w.setSelection(p, 'end')
+      })
+      // Mentions get sequential ids, as Teams numbers them in a message.
+      let n = 0
+      for (const el of ed.querySelectorAll('[itemtype="http://schema.skype.com/Mention"]')) el.setAttribute('itemid', String(n++))
+      reply(req.id, true)
+    } catch (err) {
+      reply(req.id, false, String(err && err.message || err))
+    }
+  })
+})()

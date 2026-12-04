@@ -9,8 +9,9 @@ import { stamp, transcript } from './format.ts'
 import { Inbox } from './inbox.ts'
 import { legacyEvent, type Store, type StoredMessage, type TeamsEvent } from './store.ts'
 import { acquireLock } from './sync.ts'
+import { knownPeople, parseMentions, type Segment } from './people.ts'
 
-export type SendOpts = { replyTo?: string; images?: string[] }
+export type SendOpts = { replyTo?: string; images?: string[]; segments?: Segment[] }
 
 // What the MCP server needs from a message source (Graph poller or browser bridge).
 export type Backend = {
@@ -100,7 +101,7 @@ const TOOLS = [
   },
   {
     name: 'teams_send',
-    description: 'Send a message to a Teams chat as the signed-in user. Only after the user approved the exact text. Newlines are kept. Optional reply_to (message id from teams_read_chat show_ids) quotes that message; image_paths attaches local images (png/jpg/gif/webp, browser mode).',
+    description: 'Send a message to a Teams chat as the signed-in user. Only after the user approved the exact text. Newlines are kept. Tag people with @[Name] (part of the name is enough, e.g. @[Danh Son]; see teams_people): it becomes a real Teams mention that notifies them (browser mode). Optional reply_to (message id from teams_read_chat show_ids) quotes that message; image_paths attaches local images (png/jpg/gif/webp, browser mode).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -111,6 +112,11 @@ const TOOLS = [
       },
       required: ['chat'],
     },
+  },
+  {
+    name: 'teams_people',
+    description: 'People you can @mention: everyone seen in the synced messages (senders and people mentioned), optionally only those seen in one chat. Use the name in teams_send as @[Name].',
+    inputSchema: { type: 'object', properties: { chat: chatArg, query: { type: 'string', description: 'Filter by name' } } },
   },
   { name: 'teams_sync_now', description: 'Graph mode: poll Teams immediately.', inputSchema: { type: 'object', properties: {} } },
 ]
@@ -302,7 +308,19 @@ export async function runMcp(cfg: Config, store: Store, backend: Backend): Promi
         const body = args.text === undefined ? '' : String(args.text)
         if (!body.trim() && !images.length) throw new Error('Nothing to send: give text and/or image_paths')
         const reply = args.reply_to ? String(args.reply_to) : undefined
-        return text(`${await backend.send(chatId, body, { replyTo: reply, images }, leader)} → ${store.chat(chatId)!.name}`)
+        const { segments, plain, mentions } = parseMentions(store, chatId, body)
+        if (mentions.length && backend.mode !== 'browser') throw new Error('@[Name] mentions are only supported in browser mode')
+        const sent = await backend.send(chatId, plain, { replyTo: reply, images, segments }, leader)
+        return text(`${sent} → ${store.chat(chatId)!.name}${mentions.length ? ` (tagged: ${mentions.map(p => p.name).join(', ')})` : ''}`)
+      }
+      case 'teams_people': {
+        const chatId = args.chat ? resolveChat(store, args.chat) : undefined
+        const q = fold(String(args.query ?? ''))
+        const rows = [...knownPeople(store).values()]
+          .filter(p => (!chatId || p.chats.has(chatId)) && (!q || fold(p.name).includes(q)))
+          .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen))
+          .map(p => `- ${p.name} · seen in ${[...p.chats].map(id => store.chat(id)?.name ?? id).join(', ')}`)
+        return text(rows.length ? rows.join('\n') : 'Nobody found. People appear once they send or are mentioned in a synced message.')
       }
       case 'teams_sync_now': {
         if (!leader) return text('A separate teams-sync process owns syncing; it polls on its own interval.')

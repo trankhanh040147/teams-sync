@@ -39,11 +39,12 @@ Repo: https://github.com/trankhanh040147/teams-sync · data: `~/.teams-sync/data
 | Switch group / fetch a chat that only has a preview | `teams_open_chat chat=…` |
 | Unread since last check | `teams_inbox` (marks read; `peek=true` to keep) |
 | Watch Teams | Claude Code started with `--dangerously-load-development-channels server:teams`: messages arrive as `<channel source="teams">` events. Otherwise (Claude Desktop, Code tab): loop `teams_wait timeout_seconds=45` and report each batch; stop when the user says so |
+| Tag someone | Write `@[Name]` in the text (part of the name is enough; `teams_people chat=…` lists who can be tagged). It becomes a real Teams mention that notifies them. Show the draft with the resolved names before sending. |
 | Reply | Draft → show → wait for approval → `teams_send chat=… text=…`. Quote a message: `teams_read_chat show_ids=true`, then `reply_to=<id>` (the message must be on screen in the tab). Images: `image_paths=[abs paths]` (png/jpg/gif/webp, browser mode) |
 
 Output to the user: summarize, quote only what is needed, keep sender names and times. When a message mentions the user (`[@you]` / `mentions_me="true"`), say so first.
 
-Limits: no real @mentions when sending (Teams only creates mention chips from real keystrokes); no non-image files; graph mode has no reply_to/images/open/history.
+Limits: only people seen in synced messages can be tagged (load history or open the chat to see more); no non-image files; graph mode has no mentions/reply_to/images/open/history.
 
 ## Install / repair
 

@@ -92,7 +92,7 @@ test('browser bridge: ingest, push, send round-trip through the outbox', async (
     const item = await until(async () => (await (await ext('/outbox')).json()).items[0])
     assert.equal(item.kind, 'send')
     assert.equal(item.chatId, CHAT)
-    assert.deepEqual(item.payload, { text: 'Ok để anh xem', replyTo: '2', images: [], recent: [{ text: 'Ok để anh xem', images: 0, quote: true }] })
+    assert.deepEqual(item.payload, { text: 'Ok để anh xem', segments: [{ text: 'Ok để anh xem' }], replyTo: '2', images: [], recent: [{ text: 'Ok để anh xem', images: 0, quote: true }] })
     assert.deepEqual((await (await ext('/outbox')).json()).items, [], 'claimed items are not handed out twice')
     await ext(`/outbox/${item.id}`, { ok: true, data: { messageId: '3' } })
     const res: any = await sending
@@ -192,6 +192,22 @@ test('browser bridge: ingest, push, send round-trip through the outbox', async (
     const st2 = ((await client.callTool({ name: 'teams_status', arguments: {} })) as any).content[0].text
     assert.match(st2, /code \d+\.\d+\.\d+/)
     assert.doesNotMatch(st2, /runs old code/)
+
+    // @[Name] mentions resolve to Teams ids from people seen in the mirror.
+    const people = ((await client.callTool({ name: 'teams_people', arguments: { chat: CHAT } })) as any).content[0].text
+    assert.match(people, /- Carol Pham · seen in Project Alpha v2/)
+    assert.match(people, /- Test User/)
+    const tagging = client.callTool({ name: 'teams_send', arguments: { chat: CHAT, text: 'ê @[carol] với @[Test User] xem giúp' } })
+    const tagItem = await until(async () => (await (await ext('/outbox')).json()).items[0])
+    assert.equal(tagItem.payload.text, 'ê @Carol Pham với @Test User xem giúp')
+    assert.deepEqual(tagItem.payload.segments, [
+      { text: 'ê ' }, { mention: { name: 'Carol Pham', mri: '8:carol' } }, { text: ' với ' }, { mention: { name: 'Test User', mri: '8:me' } }, { text: ' xem giúp' },
+    ])
+    await ext(`/outbox/${tagItem.id}`, { ok: true })
+    assert.match(((await tagging) as any).content[0].text, /tagged: Carol Pham, Test User/)
+    const nobody: any = await client.callTool({ name: 'teams_send', arguments: { chat: CHAT, text: 'hi @[Zed]' } })
+    assert.equal(nobody.isError, true)
+    assert.match(nobody.content[0].text, /@\[Zed\] is not someone teams-sync has seen/)
 
     const unknown: any = await client.callTool({ name: 'teams_send', arguments: { chat: 'nope', text: 'x' } })
     assert.match(unknown.content[0].text, /No synced chat matches "nope"/)

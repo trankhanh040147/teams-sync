@@ -337,6 +337,20 @@
     sel.addRange(range)
   }
 
+  // Asks page-hook.js (page world, sees the editor object) to write the message into the editor.
+  // The hook answers synchronously inside dispatchEvent.
+  function composeViaHook(segments) {
+    const id = crypto.randomUUID()
+    let answer = { ok: false, error: 'page hook not loaded (reload the Teams tab)' }
+    const onDone = e => {
+      try { const d = JSON.parse(e.detail); if (d.id === id) answer = d } catch {}
+    }
+    document.addEventListener('teams-sync-compose-done', onDone)
+    document.dispatchEvent(new CustomEvent('teams-sync-compose', { detail: JSON.stringify({ id, segments }) }))
+    document.removeEventListener('teams-sync-compose-done', onDone)
+    return answer
+  }
+
   function paste(ed, data) {
     const dt = new DataTransfer()
     if (typeof data === 'string') dt.setData('text/plain', data)
@@ -369,7 +383,8 @@
   // may rename an upload); only how many there are.
   function isOurLeftover(d, recent = []) {
     if (!recent.length) return false
-    const textOk = !d.text || recent.some(a => a.text && d.text === norm(a.text))
+    const bare = x => norm(x).replace(/@/g, '')
+    const textOk = !d.text || recent.some(a => a.text && bare(d.text) === bare(a.text))
     const imagesOk = d.images.length <= Math.max(0, ...recent.map(a => a.images || 0))
     const quoteOk = !d.quote || recent.some(a => a.quote)
     return textOk && imagesOk && quoteOk
@@ -432,7 +447,7 @@
   }
 
   async function send(item) {
-    const { text = '', replyTo, images = [], recent = [] } = item.payload ?? {}
+    const { text = '', segments = [], replyTo, images = [], recent = [] } = item.payload ?? {}
     await openChat(item.chatId)
     let ed = document.querySelector(S.editor)
     if (!ed) throw new Error('Message box not found.')
@@ -472,12 +487,19 @@
       }
       if (replyTo && !ed.querySelector('card')) throw new Error('Teams did not add the quoted message to the reply.')
       if (text) {
-        ed.focus()
-        caretToEnd(ed)
-        await sleep(200)
-        paste(ed, text)
-        if (!await waitFor(() => editorText(ed).includes(norm(text)), 3000)) {
-          throw new Error(`Typing into the message box failed (box shows: ${editorText(ed).slice(0, 80)}).`)
+        const segs = segments.length ? segments : [{ text }]
+        const composed = composeViaHook(segs)
+        if (!composed.ok) {
+          if (segs.some(sg => sg.mention)) throw new Error(`Could not add the @mention: ${composed.error}`)
+          ed.focus()
+          caretToEnd(ed)
+          await sleep(200)
+          paste(ed, text)
+        }
+        // The box shows mentions without "@"; compare without it.
+        const bare = x => norm(x).replace(/@/g, '')
+        if (!await waitFor(() => bare(draftText(document.querySelector(S.editor) ?? ed)).includes(bare(text)), 3000)) {
+          throw new Error(`Writing into the message box failed (box shows: ${editorText(ed).slice(0, 80)}).`)
         }
       }
       await sleep(700)
@@ -494,7 +516,8 @@
       const sent = await waitFor(() => scrapeMessages().find(m => isSent(m)
         && (!text || norm(m.text) === norm(text))
         && (!files.length || (m.attachments ?? []).length >= files.length)
-        && (!replyTo || !!m.quote)), 30000)
+        && (!replyTo || !!m.quote)
+        && (m.mentions ?? []).length >= segments.filter(sg => sg.mention).length), 30000)
       if (!sent) throw new Error('Clicked Send but the message did not appear as sent within 30s. Check the Teams tab before retrying.')
       await pushSnapshot(true)
       return { messageId: sent.id }

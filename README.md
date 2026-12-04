@@ -60,7 +60,8 @@ claude --dangerously-load-development-channels server:teams
 | `teams_load_history` | Scroll back in the tab to mirror older messages (`until` date) |
 | `teams_inbox` | Unread inbound messages since the last check |
 | `teams_wait` | Block until new messages arrive (watch loop for clients without push) |
-| `teams_send` | Send text; `reply_to` quote-replies a message; `image_paths` attaches images |
+| `teams_send` | Send text; `@[Name]` tags someone (real mention); `reply_to` quote-replies a message; `image_paths` attaches images |
+| `teams_people` | People you can tag, per chat |
 
 Chats are matched by id or by name fragment (case and accents ignored).
 
@@ -91,7 +92,7 @@ Chats are matched by id or by name fragment (case and accents ignored).
 - Updates apply themselves: `teams-sync mcp` is a small supervisor that restarts its worker when the code on disk changes (e.g. after `git pull`), replays the MCP handshake and tells Claude the tools changed; no Claude restart needed. A broken update keeps the running version. The extension reloads itself when a newer version is on disk (unpacked from this repo).
 - Self-healing: the extension's service worker checks every 30s. It keeps the Teams tab from being discarded by Memory Saver, reloads a tab whose sync stopped (after an extension update, or when Chrome froze or discarded it), and opens a pinned Teams tab when none is open (option). It leaves the tab you are using alone unless a Claude command is waiting.
 - The Teams tab must stay open (background is fine: a background tab waits on the extension's timers, which Chrome does not throttle). Keep one Teams tab; with several, commands go to the one in front. Images are attached through Teams' own "Upload from this device" input (a page-world hook hands it the files), so sending works while Chrome is behind other apps; a failed send cleans up after itself, and leftovers from an earlier failed send are cleared automatically. Only chats you opened in the tab are mirrored in full; others show their sidebar preview until opened (`teams_open_chat`).
-- Sending: no real @mentions (Teams creates mention chips only from real keystrokes), no non-image files. Quote-replies need the quoted message on screen.
+- Sending: real @mentions with `@[Name]` (people seen in the synced messages; `teams_people` lists them), quote-replies (the quoted message must be on screen), images. No non-image files.
 - The extension drives the Teams web UI, not a supported API. When Teams changes its page, fix `extension/selectors.js` (`teams_status` names the broken part). Use it on your own account only.
 - Claude Code channels are a research preview; orgs can disable them. Tools and files keep working without them.
 
