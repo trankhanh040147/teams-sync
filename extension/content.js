@@ -366,12 +366,12 @@
   }
 
   // Request and answer travel as DOM attributes (both worlds see the DOM; event.detail does not cross).
-  async function composeViaHook(segments) {
+  async function composeViaHook(segments, extra = {}) {
     const root = document.documentElement
     if (!await ensureHook()) return { ok: false, error: `the page hook could not be loaded into the Teams tab (${hookProblem})` }
     const id = crypto.randomUUID()
     root.removeAttribute('data-teams-sync-compose-result')
-    root.setAttribute('data-teams-sync-compose', JSON.stringify({ id, segments }))
+    root.setAttribute('data-teams-sync-compose', JSON.stringify({ id, segments, ...extra }))
     document.dispatchEvent(new Event('teams-sync-compose'))
     root.removeAttribute('data-teams-sync-compose')
     try {
@@ -429,7 +429,9 @@
     for (const b of document.querySelectorAll(S.fileWellRemove)) b.click()
     await waitFor(() => !document.querySelector(S.fileWellItem), 3000)
     const ed = document.querySelector(S.editor)
-    if (ed && !draftEmpty(draftOf(ed))) {
+    // Empty the editor through its own API (no dialog, works in a background tab).
+    if (ed && !draftEmpty(draftOf(ed))) await composeViaHook([], { clear: true })
+    if (ed && !draftEmpty(draftOf(document.querySelector(S.editor) ?? ed))) {
       document.querySelector(S.discardDraftButton)?.click()
       const confirm = await waitFor(() => [...document.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button')].find(b => S.discardConfirm.test(norm(b.innerText))), 3000)
       confirm?.click()

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "teams-sync bridge",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "description": "Mirrors Teams (teams.live.com) chats to the local teams-sync bridge and runs commands you approved in Claude (send, switch chat, load history).",
   "permissions": [
     "storage",

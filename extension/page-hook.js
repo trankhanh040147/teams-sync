@@ -43,6 +43,7 @@
       const ed = document.querySelector('[data-tid="ckeditor"][contenteditable="true"]')
       const editor = ed && ed.ckeditorInstance
       if (!editor) throw new Error('Teams editor not found')
+      if (req.clear) { editor.setData(''); return reply(req.id, true) } // empty the box (text, quote card)
       const schema = editor.model.schema
       if (req.segments.some(s => s.mention) && !(schema.isRegistered('readonly-mention') && schema.isRegistered('mention'))) {
         throw new Error('this Teams version has no mention element in its editor')

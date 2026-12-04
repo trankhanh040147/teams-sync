@@ -35,4 +35,12 @@ test('page-hook.js installs both hooks and answers ping and compose via attribut
   document.dispatchEvent({ type: 'teams-sync-compose' })
   assert.deepEqual(JSON.parse(attrs.get('data-teams-sync-compose-result')!), { id: 'x', ok: false, error: 'Teams editor not found' })
   assert.equal(attrs.has('data-teams-sync-compose'), false)
+
+  // clear empties the editor through its API
+  let data = 'draft'
+  document.querySelector = (() => ({ ckeditorInstance: { setData: (v: string) => { data = v } } })) as any
+  attrs.set('data-teams-sync-compose', JSON.stringify({ id: 'y', segments: [], clear: true }))
+  document.dispatchEvent({ type: 'teams-sync-compose' })
+  assert.deepEqual(JSON.parse(attrs.get('data-teams-sync-compose-result')!), { id: 'y', ok: true })
+  assert.equal(data, '')
 })
