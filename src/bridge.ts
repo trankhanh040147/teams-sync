@@ -139,6 +139,9 @@ export class Bridge {
       }
       if (!chat.messages.length) continue
       const known = new Map(this.#store.messages(chat.chatId).map(m => [m.id, m]))
+      // Only messages newer than the newest one already mirrored are news; older ones are history
+      // arriving late (e.g. the first read of Teams' local store) and are stored silently.
+      const newestBefore = state.lastActivity ?? ''
       for (const incoming of chat.messages) {
         if (!incoming.id || !incoming.time) continue
         const prev = known.get(incoming.id)
@@ -155,6 +158,7 @@ export class Bridge {
         if (upgrade) continue
         // First sight of a chat = history already on screen; mirror it but don't push it.
         if (isNew) continue
+        if (change === 'new' && m.time <= newestBefore) continue
         this.#emit({ type: 'message', change, chatId: chat.chatId, chatName: state.name, chatType: state.chatType, file: this.#store.mdPath(chat.chatId), at: new Date().toISOString(), msg: m })
       }
     }

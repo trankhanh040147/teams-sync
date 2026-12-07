@@ -77,6 +77,13 @@ test('browser bridge: ingest, push, send round-trip through the outbox', async (
     await ext('/ingest', { chats: [{ chatId: CHAT, chatName: 'Project Alpha v2', messages: [m1, { ...m2, text: 'đã sửa' }] }] })
     assert.match(readFileSync(join(dir, 'messages.md'), 'utf8'), /^# Project Alpha v2\n[\s\S]*đã sửa _\(edited\)_|^# Project Alpha v2\n[\s\S]*_\(edited\)_[\s\S]*đã sửa/)
 
+    // History that shows up late (older than what is mirrored) is stored, not reported as news.
+    const pushedBefore = notes.length
+    await ext('/ingest', { chats: [{ chatId: CHAT, chatName: 'Project Alpha v2', messages: [{ id: '0', sender: 'Bob Le', fromMe: false, time: '2026-12-01T08:00:00Z', text: 'tin cũ', src: 'store' }] }] })
+    await sleep(300)
+    assert.equal(notes.length, pushedBefore)
+    assert.match(readFileSync(join(dir, 'messages.md'), 'utf8'), /tin cũ/)
+
     // Sidebar activity in another chat becomes a preview event (first sight is silent).
     const other = (text: string) => ({ chats: [{ chatId: '19:other@thread.v2', chatName: 'Other', messages: [], preview: { text, time: '10:00' } }] })
     await ext('/ingest', other('old line'))
