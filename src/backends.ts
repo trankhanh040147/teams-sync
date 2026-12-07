@@ -96,6 +96,7 @@ export function browserBackend(cfg: Config, store: Store): Backend & { bridge: B
       if (d) {
         const open = d.openChatId ? store.chat(d.openChatId)?.name ?? d.openChatId : 'none'
         out.push(`Teams tab: open chat "${open}" · ${d.messagesOnScreen ?? 0} messages on screen · extension ${d.version ?? '?'}`)
+        out.push(d.store ? 'mirror: all chats from Teams\' local store (no need to open them)' : 'mirror: only the chat open in the Teams tab (local store not readable)')
       }
       const w = s.watchdog
       const watchdogUp = !!s.lastWatchdog && s.now - s.lastWatchdog < 90_000

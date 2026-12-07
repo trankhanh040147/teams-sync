@@ -180,10 +180,117 @@
     if (chat && !messages.length && document.querySelector('[data-tid="chat-pane-item"] [data-mid]')) problems.push('messages are on screen but none could be read')
     if (chat && !document.querySelector(S.editor)) problems.push('message box not found')
     if (!hookAlive()) problems.push('page hook not answering (it is injected on the next send; if this stays, reload the Teams tab)')
+    if (!STORE.ok && STORE.error) problems.push(`Teams local store not readable (${STORE.error}); only the open chat is mirrored`)
     // Chrome freezes background tabs (JavaScript stops) unless the site may show notifications.
     const notify = typeof Notification === 'undefined' ? 'unknown' : Notification.permission
     if (notify !== 'granted') problems.push(`notifications are not allowed for teams.live.com (${notify}), so Chrome may freeze this tab in the background`)
-    return { url: location.href, tab: TAB, visible: !document.hidden, notify, openChatId: chat?.chatId ?? null, messagesOnScreen: messages.length, problems, version: VERSION }
+    return { url: location.href, tab: TAB, visible: !document.hidden, notify, store: STORE.ok, openChatId: chat?.chatId ?? null, messagesOnScreen: messages.length, problems, version: VERSION }
+  }
+
+  // ---- Teams' own local store (IndexedDB) -----------------------------------------------------
+  // Teams web keeps every chat's recent messages in IndexedDB, including chats that are not open,
+  // and keeps it current in the background. Reading it mirrors all chats without opening them or
+  // drawing anything, so the Teams tab can sit collapsed in a tab group. The open chat's DOM stays
+  // the fallback when the store cannot be read.
+  const STORE = { ok: false, error: '', keys: new Map(), dbs: {} }
+  const IDB_CONV = 'Teams:conversation-manager:'
+  const IDB_REPLY = 'Teams:replychain-manager:'
+  const safeJson = s => { try { return JSON.parse(s || '[]') } catch { return [] } }
+
+  async function openStore(prefix) {
+    if (STORE.dbs[prefix]) return STORE.dbs[prefix]
+    const d = (await indexedDB.databases()).find(x => x.name?.startsWith(prefix))
+    if (!d) throw new Error(`Teams store ${prefix.slice(6, -1)} not found`)
+    const db = await new Promise((resolve, reject) => {
+      const r = indexedDB.open(d.name)
+      r.onsuccess = () => resolve(r.result)
+      r.onerror = () => reject(r.error)
+      r.onblocked = () => reject(new Error('store blocked'))
+    })
+    db.onversionchange = () => { db.close(); delete STORE.dbs[prefix] }
+    db.onclose = () => { delete STORE.dbs[prefix] }
+    return (STORE.dbs[prefix] = db)
+  }
+
+  const storeAll = (db, store, range) => new Promise((resolve, reject) => {
+    const q = db.transaction(store, 'readonly').objectStore(store).getAll(range)
+    q.onsuccess = () => resolve(q.result)
+    q.onerror = () => reject(q.error)
+  })
+
+  const IMAGE_TYPES = /^(png|jpe?g|gif|webp|bmp|heic)$/i
+
+  // Teams' stored message -> teams-sync message (same shape as the DOM reader produces).
+  function fromStore(m, me) {
+    if (!/^(RichText\/Html|Text|RichText)$/.test(m.messageType || '')) return null // calls, joins, system events
+    if (!/^\d{10,}$/.test(String(m.id))) return null // still being sent
+    // Teams enforces Trusted Types (no DOMParser on strings): parse with html-lite.js.
+    const { text, mentions, images: inline, quote } = TeamsHtmlLite.teamsMessage(m.content || '', me, safeJson(m.properties?.mentions))
+    const files = safeJson(m.properties?.files).map(f => ({
+      kind: IMAGE_TYPES.test(f.fileType || '') ? 'image' : 'file',
+      name: f.fileName || 'file',
+      url: f.fileInfo?.shareUrl || f.objectUrl || undefined,
+    }))
+    const fromMe = m.isSentByCurrentUser === true || (!!me && m.creator === me)
+    const out = {
+      id: String(m.id), time: new Date(m.originalArrivalTime).toISOString(),
+      sender: fromMe ? 'me' : m.imDisplayName || 'unknown', fromMe, text, src: 'store',
+    }
+    if (!fromMe && m.creator) out.senderId = String(m.creator).replace(/^.*\/contacts\//, '')
+    if (quote) out.quote = quote
+    if (mentions.length) out.mentions = mentions
+    if (inline.length || files.length) out.attachments = [...inline, ...files]
+    if (m.deletionInfo || m.properties?.deletetime) out.deleted = true
+    return out
+  }
+
+  function storeChatName(c) {
+    const fromSidebar = norm(document.getElementById(S.sidebarTitlePrefix + c.id)?.textContent)
+    const t = c.chatTitle
+    return fromSidebar || c.threadProperties?.topic || (typeof t === 'string' ? t : t?.shortTitle || t?.longTitle || t?.title) || ''
+  }
+
+  // Chats whose last message changed since the previous read, with their stored messages.
+  async function readStore() {
+    const conv = await openStore(IDB_CONV)
+    const reply = await openStore(IDB_REPLY)
+    const me = myMri()
+    const out = []
+    for (const c of await storeAll(conv, 'conversations')) {
+      if (!c?.id || /^19:stream/.test(c.id)) continue
+      const key = `${c.version}|${c.lastMessage?.id}|${c.lastMessage?.version}|${c.lastUpdatedMessageVersion}|${storeChatName(c)}`
+      if (STORE.keys.get(c.id) === key) continue
+      const chains = await storeAll(reply, 'replychains', IDBKeyRange.bound([c.id, ''], [c.id, '￿']))
+      const messages = chains.flatMap(ch => Object.values(ch.messageMap || {}))
+        .map(m => { try { return fromStore(m, me) } catch { return null } })
+        .filter(Boolean)
+        .sort((a, b) => a.time.localeCompare(b.time))
+        .slice(-300)
+      out.push({ chatId: c.id, chatName: storeChatName(c), chatType: c.threadProperties?.threadType || c.threadType || 'chat', messages, key })
+    }
+    return out
+  }
+
+  async function storeLoop() {
+    for (;;) {
+      try {
+        const chats = await readStore()
+        STORE.ok = true
+        STORE.error = ''
+        if (chats.length) {
+          const r = await bg({ type: 'ingest', chats: chats.map(({ key, ...c }) => c), quietPreviews: true })
+          if (r?.ok) {
+            for (const c of chats) STORE.keys.set(c.chatId, c.key)
+            fetchImages(r.data.need)
+          }
+        }
+      } catch (err) {
+        if (STORE.ok || !STORE.error) log('reading the Teams store failed', err)
+        STORE.ok = false
+        STORE.error = String(err?.message ?? err)
+      }
+      await sleep(4000)
+    }
   }
 
   // ---- snapshots ------------------------------------------------------------------------------
@@ -194,15 +301,21 @@
     const chat = currentChat()
     const previews = scrapePreviews()
     const messages = chat ? scrapeMessages() : []
+    // With the store readable, messages come from there (one source, no duplicate versions).
+    const fromDom = STORE.ok ? [] : messages
     const chats = previews.filter(p => p.chatId !== chat?.chatId)
-    if (chat) chats.unshift({ ...chat, messages, preview: previews.find(p => p.chatId === chat.chatId)?.preview })
+    if (chat) chats.unshift({ ...chat, messages: fromDom, preview: previews.find(p => p.chatId === chat.chatId)?.preview })
     const diag = diagnose(chat, messages)
     const key = JSON.stringify([chats, diag.problems])
     if (key === lastKey && !force) return
-    const r = await bg({ type: 'ingest', chats, diag })
+    const r = await bg({ type: 'ingest', chats, diag, quietPreviews: STORE.ok })
     if (!r?.ok) return log('ingest failed', r?.error)
     lastKey = key
-    for (const n of r.data.need ?? []) {
+    fetchImages(r.data.need)
+  }
+
+  function fetchImages(need = []) {
+    for (const n of need) {
       const k = `${n.id}:${n.index}`
       if (fetched.has(k)) continue
       fetched.add(k)
@@ -629,6 +742,7 @@
   }
 
   pollLoop()
+  storeLoop()
   // The bridge sends commands to the tab you are looking at: report visibility changes right away.
   document.addEventListener('visibilitychange', () => pushSnapshot(true).catch(err => log('snapshot failed', err)))
   setTimeout(() => pushSnapshot(true), 1500)

@@ -18,6 +18,7 @@ export type StoredMessage = {
   edited?: boolean
   deleted?: boolean
   legacy?: boolean // read from a v0.1 line; the first fresh copy replaces it silently
+  src?: 'dom' | 'store' // browser mode: read from the open chat's page, or from Teams' local store
 }
 
 export type ChatState = {

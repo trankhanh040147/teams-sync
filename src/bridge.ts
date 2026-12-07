@@ -20,6 +20,7 @@ export type IngestChat = {
 export type TabDiag = {
   url?: string
   notify?: string
+  store?: boolean
   tab?: string
   visible?: boolean
   openChatId?: string | null
@@ -116,14 +117,15 @@ export class Bridge {
   }
 
   // Returns how many messages changed and which images still need their bytes.
-  ingest(chats: IngestChat[]): { changes: number; need: { chatId: string; id: string; index: number; url: string }[] } {
+  ingest(chats: IngestChat[], opts: { quietPreviews?: boolean } = {}): { changes: number; need: { chatId: string; id: string; index: number; url: string }[] } {
     let changes = 0
     const need: { chatId: string; id: string; index: number; url: string }[] = []
     let touched = false
     for (const chat of chats) {
       if (!chat.chatId || !matches(this.#cfg.watchChats, chat.chatId)) continue
       const isNew = !this.#store.chat(chat.chatId)
-      const state = this.#store.ensureChat(chat.chatId, chat.chatName || chat.chatId, chat.chatType ?? 'chat', chat.url)
+      const name = chat.chatName && chat.chatName !== chat.chatId ? chat.chatName : this.#store.chat(chat.chatId)?.name ?? chat.chatId
+      const state = this.#store.ensureChat(chat.chatId, name, chat.chatType ?? 'chat', chat.url)
       touched = true
       if (chat.preview) {
         const key = `${chat.preview.time}|${chat.preview.text}`
@@ -131,7 +133,7 @@ export class Bridge {
         if (state.previewId !== key) { state.previewId = key; state.preview = chat.preview }
         // The open chat's preview is tracked silently (its messages are mirrored in full).
         // Teams prefixes your own last message with "You:".
-        if (changed && !chat.messages.length && !/^you:/i.test(chat.preview.text)) {
+        if (changed && !chat.messages.length && !opts.quietPreviews && !/^you:/i.test(chat.preview.text)) {
           this.#emit({ type: 'message', change: 'preview', chatId: chat.chatId, chatName: state.name, chatType: state.chatType, file: this.#store.mdPath(chat.chatId), at: new Date().toISOString(), preview: chat.preview.text })
         }
       }
@@ -142,9 +144,11 @@ export class Bridge {
         const prev = known.get(incoming.id)
         const m = carryFiles(incoming, prev)
         m.attachments?.forEach((a, index) => {
-          if (a.kind === 'image' && !a.file && a.url) need.push({ chatId: chat.chatId, id: m.id, index, url: a.url })
+          // Only images the Teams tab can fetch itself (inline AMS images); OneDrive links need another sign-in.
+          if (a.kind === 'image' && !a.file && a.url && /asm\.skype\.com|teams\.live\.com/.test(a.url)) need.push({ chatId: chat.chatId, id: m.id, index, url: a.url })
         })
-        const upgrade = !!prev?.legacy
+        // A copy from the other source (page vs store) replaces the stored one silently: same message.
+        const upgrade = !!prev?.legacy || (!!prev && (prev.src ?? 'dom') !== (m.src ?? 'dom'))
         const change = this.#store.record(chat.chatId, m, { upgrade })
         if (!change) continue
         changes++
@@ -336,12 +340,12 @@ export class Bridge {
       return json(res, 200, this.#watchdogView())
     }
     if (route === 'POST /ingest') {
-      const body = await readJson(req) as { chats: IngestChat[]; diag?: TabDiag }
+      const body = await readJson(req) as { chats: IngestChat[]; diag?: TabDiag; quietPreviews?: boolean }
       if (body.diag) {
         this.status.diag = body.diag
         this.#touchTab(body.diag.tab ?? null, body.diag.visible, body.diag)
       }
-      return json(res, 200, this.ingest(body.chats ?? []))
+      return json(res, 200, this.ingest(body.chats ?? [], { quietPreviews: body.quietPreviews }))
     }
     if (route === 'POST /file') return json(res, 200, { file: this.saveFile(await readJson(req) as any) })
     if (route === 'GET /outbox') {

@@ -32,7 +32,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   noteContact(tabId)
   const run = async () => {
     switch (msg.type) {
-      case 'ingest': return call('/ingest', { chats: msg.chats, diag: msg.diag })
+      case 'ingest': return call('/ingest', { chats: msg.chats, diag: msg.diag, quietPreviews: msg.quietPreviews })
       case 'file': return call('/file', msg.body)
       case 'outbox': {
         const q = new URLSearchParams()
