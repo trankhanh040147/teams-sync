@@ -407,7 +407,7 @@
       await bg({ type: 'front' })
       for (let i = 0; i < 3; i++) if (await framesRun()) return
     }
-    throw new Error(`Teams is not drawing the page right now (its Chrome window is minimized or fully covered), and ${what} needs it. teams-sync does not pull Chrome to the front by itself: keep the Teams window visible somewhere (it does not need focus), or enable "Bring Teams to the front when a step needs it" in the extension options, then retry.`)
+    throw new Error(`Teams is not drawing the page right now (its tab is hidden: in a collapsed group, behind another tab, or its window is minimized), and ${what} needs it. teams-sync does not pull Chrome to the front by itself: keep the Teams window visible somewhere (it does not need focus), or enable "Bring Teams to the front when a step needs it" in the extension options, then retry.`)
   }
 
   async function openChat(chatId) {
@@ -416,10 +416,13 @@
     if (!title) throw new Error('Chat is not in the Teams sidebar. Scroll the chat list in the Teams tab (or search it there) and open it once.')
     const switched = () => currentChat()?.chatId === chatId && document.querySelector(S.editor)
     title.closest(S.sidebarItem)?.click()
-    if (!await waitFor(switched, 10000)) {
+    // In a hidden tab the switch does happen, but Teams finishes it on its own timers, which Chrome
+    // runs about once a minute there (seen on teams.live.com: done after 10s+, well within a minute).
+    const patient = document.hidden || !(await framesRun())
+    if (!await waitFor(switched, patient ? 100_000 : 10_000)) {
       await ensureRendering('switching to another chat')
       title.closest(S.sidebarItem)?.click()
-      if (!await waitFor(switched, 10000)) throw new Error('Teams did not switch to the chat within 10s.')
+      if (!await waitFor(switched, 10000)) throw new Error('Teams did not switch to the chat.')
     }
     await waitFor(() => document.querySelector(S.message), 5000)
     await sleep(800)
@@ -674,7 +677,7 @@
         && (!text || norm(m.text) === norm(text))
         && (!files.length || (m.attachments ?? []).length >= files.length)
         && (!replyTo || !!m.quote)
-        && (m.mentions ?? []).length >= segments.filter(sg => sg.mention).length), 30000)
+        && (m.mentions ?? []).length >= segments.filter(sg => sg.mention).length), document.hidden ? 100_000 : 30_000)
       if (!sent) throw new Error('Clicked Send but the message did not appear as sent within 30s. Check the Teams tab before retrying.')
       await pushSnapshot(true)
       return { messageId: sent.id }
