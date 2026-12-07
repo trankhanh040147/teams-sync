@@ -385,6 +385,13 @@ export class Bridge {
       if (res.destroyed) return
       return json(res, 200, { items })
     }
+    // The tab is reloading into the command's chat: offer the command again to the next page.
+    const requeue = /^POST \/outbox\/([\w-]+)\/requeue$/.exec(route)
+    if (requeue) {
+      const item = this.#outbox.get(requeue[1]!)
+      if (item) { item.claimedAt = undefined; item.extend(); for (const wake of this.#waiters.keys()) wake() }
+      return json(res, item ? 200 : 404, {})
+    }
     const progress = /^POST \/outbox\/([\w-]+)\/progress$/.exec(route)
     if (progress) {
       const item = this.#outbox.get(progress[1]!)

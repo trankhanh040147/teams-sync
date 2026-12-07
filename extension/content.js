@@ -410,19 +410,46 @@
     throw new Error(`Teams is not drawing the page right now (its tab is hidden: in a collapsed group, behind another tab, or its window is minimized), and ${what} needs it. teams-sync does not pull Chrome to the front by itself: keep the Teams window visible somewhere (it does not need focus), or enable "Bring Teams to the front when a step needs it" in the extension options, then retry.`)
   }
 
+  class ReloadingIntoChat extends Error {}
+  let commandAttempt = 1 // attempt number of the command being run (each reload hands it back once)
+
+  function reloadInto(chatId) {
+    const key = Object.keys(localStorage).find(k => k.endsWith('-mainAppWindowActiveEntities'))
+    if (!key) return false
+    try {
+      const raw = localStorage.getItem(key)
+      const state = JSON.parse(raw)
+      const ents = state.activeEntities || (state.activeEntities = {})
+      const cur = ents.mainEntity
+      if (cur?.type === 'chats' && cur.id) {
+        localStorage.setItem(key, raw.split(cur.id).join(chatId))
+      } else {
+        const ent = { action: 'view', entityState: { flushableByLinkedEntity: true }, id: chatId, linkedEntity: null, options: '{"isViewFromSimpleCollab":true}', type: 'chats', windowOptions: null }
+        ents.mainEntity = ent
+        ents.headerEntity = { ...ent }
+        localStorage.setItem(key, JSON.stringify(state))
+      }
+      setTimeout(() => location.reload(), 300)
+      return true
+    } catch (err) {
+      log('reload into chat failed', err)
+      return false
+    }
+  }
+
   async function openChat(chatId) {
     if (currentChat()?.chatId === chatId && document.querySelector(S.editor)) return
     const title = document.getElementById(S.sidebarTitlePrefix + chatId)
     if (!title) throw new Error('Chat is not in the Teams sidebar. Scroll the chat list in the Teams tab (or search it there) and open it once.')
     const switched = () => currentChat()?.chatId === chatId && document.querySelector(S.editor)
     title.closest(S.sidebarItem)?.click()
-    // In a hidden tab the switch does happen, but Teams finishes it on its own timers, which Chrome
-    // runs about once a minute there (seen on teams.live.com: done after 10s+, well within a minute).
-    const patient = document.hidden || !(await framesRun())
-    if (!await waitFor(switched, patient ? 100_000 : 10_000)) {
-      await ensureRendering('switching to another chat')
-      title.closest(S.sidebarItem)?.click()
-      if (!await waitFor(switched, 10000)) throw new Error('Teams did not switch to the chat.')
+    if (!await waitFor(switched, 10_000)) {
+      // A hidden tab never finishes a click-driven switch (checked: still not switched after 3 min).
+      // Teams restores its last open chat from localStorage at start-up, so point that at the target
+      // and reload: the page opens straight into the chat, no drawing needed. The bridge hands the
+      // command to the reloaded page, which finds the chat already open and carries on.
+      if (commandAttempt < 3 && reloadInto(chatId)) throw new ReloadingIntoChat()
+      throw new Error('Teams did not switch to the chat.')
     }
     await waitFor(() => document.querySelector(S.message), 5000)
     await sleep(800)
@@ -730,6 +757,7 @@
     {
       for (const item of items) {
         try {
+          commandAttempt = item.payload?.attempt ?? 1
           const run = COMMANDS[item.kind]
           if (!run) throw new Error(`Unknown command ${item.kind}; update the extension.`)
           // Tell the bridge we are still working, so a long send/history is not timed out midway.
@@ -738,6 +766,8 @@
           const data = await run(item).finally(() => { working = false })
           await bg({ type: 'done', id: item.id, ok: true, data })
         } catch (err) {
+          // The page is reloading into the target chat: hand the command back so the new page runs it.
+          if (err instanceof ReloadingIntoChat) { await bg({ type: 'requeue', id: item.id }); continue }
           await bg({ type: 'done', id: item.id, ok: false, error: String(err.message ?? err) })
         }
       }

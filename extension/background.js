@@ -66,6 +66,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return probe?.result ?? null
       }
       case 'progress': return call(`/outbox/${msg.id}/progress`, {})
+      case 'requeue': return call(`/outbox/${msg.id}/requeue`, {})
       case 'done': return call(`/outbox/${msg.id}`, { ok: msg.ok, error: msg.error, data: msg.data })
       case 'health': return call('/health')
       default: throw new Error(`unknown message ${msg.type}`)

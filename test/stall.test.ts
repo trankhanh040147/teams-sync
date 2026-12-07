@@ -41,6 +41,16 @@ test('a stalled command is re-offered to the next tab as attempt 2, then fails a
     await ext(`/outbox/${second.id}`, { ok: true, data: { messageId: '9', alreadySent: true } })
     assert.match(((await sending) as any).content[0].text, /^sent/)
 
+    // a tab reloading into the target chat hands the command straight back (no waiting for a stall)
+    const moving = client.callTool({ name: 'teams_send', arguments: { chat: 'Ninja', text: 'via reload' } })
+    const m1 = await take()
+    await ext(`/outbox/${m1.id}/requeue`, {})
+    const m2 = await take()
+    assert.equal(m2.id, m1.id)
+    assert.equal(m2.payload.attempt, 2)
+    await ext(`/outbox/${m2.id}`, { ok: true })
+    assert.match(((await moving) as any).content[0].text, /^sent/)
+
     // never answered: gives up after 3 claims with a clear error
     const lost = client.callTool({ name: 'teams_send', arguments: { chat: 'Ninja', text: 'again' } })
     for (let i = 0; i < 3; i++) assert.equal((await take()).payload.attempt, i + 1)
