@@ -169,9 +169,10 @@ async function watchdog() {
     // re-reads the folder; onInstalled then reloads the Teams tabs). Once per version, in case this
     // extension was loaded from another folder and reloading does not change it.
     if (view.extensionOnDisk && newer(view.extensionOnDisk, VERSION)) {
-      const { triedReloadTo } = await chrome.storage.local.get('triedReloadTo')
-      if (triedReloadTo !== view.extensionOnDisk) {
-        await chrome.storage.local.set({ triedReloadTo: view.extensionOnDisk })
+      // Chrome disables an extension that reloads itself too often: at most once per 15 minutes.
+      const { triedReloadTo, lastSelfReload = 0 } = await chrome.storage.local.get(['triedReloadTo', 'lastSelfReload'])
+      if (triedReloadTo !== view.extensionOnDisk && Date.now() - lastSelfReload > 15 * 60_000) {
+        await chrome.storage.local.set({ triedReloadTo: view.extensionOnDisk, lastSelfReload: Date.now() })
         act(`updating extension ${VERSION} → ${view.extensionOnDisk}`)
         chrome.runtime.reload()
         return
