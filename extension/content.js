@@ -260,7 +260,7 @@
       if (!c?.id || /^19:stream/.test(c.id)) continue
       const key = `${c.version}|${c.lastMessage?.id}|${c.lastMessage?.version}|${c.lastUpdatedMessageVersion}|${storeChatName(c)}`
       if (STORE.keys.get(c.id) === key) continue
-      const chains = await storeAll(reply, 'replychains', IDBKeyRange.bound([c.id, ''], [c.id, '￿']))
+      const chains = await storeAll(reply, 'replychains', IDBKeyRange.bound([c.id, ''], [c.id, '\uffff']))
       const messages = chains.flatMap(ch => Object.values(ch.messageMap || {}))
         .map(m => { try { return fromStore(m, me) } catch { return null } })
         .filter(Boolean)
