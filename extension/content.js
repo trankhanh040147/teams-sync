@@ -444,12 +444,11 @@
     const switched = () => currentChat()?.chatId === chatId && document.querySelector(S.editor)
     title.closest(S.sidebarItem)?.click()
     if (!await waitFor(switched, 10_000)) {
-      // A hidden tab never finishes a click-driven switch (checked: still not switched after 3 min).
-      // Teams restores its last open chat from localStorage at start-up, so point that at the target
-      // and reload: the page opens straight into the chat, no drawing needed. The bridge hands the
-      // command to the reloaded page, which finds the chat already open and carries on.
-      if (commandAttempt < 3 && reloadInto(chatId)) throw new ReloadingIntoChat()
-      throw new Error('Teams did not switch to the chat.')
+      // A hidden tab never finishes a click-driven switch (checked: still not switched after 3 min),
+      // and a page reloaded while hidden does not build its UI at all, so neither helps here.
+      await ensureRendering('switching to another chat')
+      title.closest(S.sidebarItem)?.click()
+      if (!await waitFor(switched, 10_000)) throw new Error('Teams did not switch to the chat.')
     }
     await waitFor(() => document.querySelector(S.message), 5000)
     await sleep(800)
