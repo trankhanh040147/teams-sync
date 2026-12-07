@@ -52,11 +52,11 @@ test('browser bridge: ingest, push, send round-trip through the outbox', async (
       id: '2', sender: 'Carol Pham', senderId: '8:carol', fromMe: false, time: '2026-12-02T11:05:00Z', text: '@Test User anh check giúp em',
       quote: { sender: 'Bob Le', time: '12/2/2026 6:03 PM', text: 'Bản build hôm nay lỗi rồi' },
       mentions: [{ name: 'Test User', id: '8:me', me: true }],
-      attachments: [{ kind: 'image', name: 'log.png', url: 'https://img.example/1' }],
+      attachments: [{ kind: 'image', name: 'log.png', url: 'https://eu-api.asm.skype.com/v1/objects/img1/views/imgo' }],
     }
     const r2 = await (await ext('/ingest', chat([m1, m2]))).json()
     assert.equal(r2.changes, 1)
-    assert.deepEqual(r2.need, [{ chatId: CHAT, id: '2', index: 0, url: 'https://img.example/1' }])
+    assert.deepEqual(r2.need, [{ chatId: CHAT, id: '2', index: 0, url: 'https://eu-api.asm.skype.com/v1/objects/img1/views/imgo' }])
     const note = await until(() => notes.find(n => n.method === 'notifications/claude/channel'))
     assert.match(note.params.content, /Carol Pham \[@you\]:\n  ↪ Bob Le: Bản build hôm nay lỗi rồi\n  @Test User anh check giúp em\n  📎 image: log.png/)
     assert.equal(note.params.meta.chat_id, CHAT)
