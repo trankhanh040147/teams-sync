@@ -6,10 +6,10 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import vm from 'node:vm'
 
-type Tab = { id: number; windowId: number; active: boolean; discarded?: boolean; status?: string; autoDiscardable?: boolean; url: string }
+type Tab = { id: number; windowId: number; active: boolean; discarded?: boolean; status?: string; autoDiscardable?: boolean; url: string; groupId?: number }
 
-function harness(opts: { tabs: Tab[]; view?: any; bridgeDown?: boolean; pong?: (id: number) => boolean | 'hang'; focused?: boolean; autoOpen?: boolean; notify?: string }) {
-  const calls = { reload: [] as number[], create: [] as any[], update: [] as any[], watchdogBodies: [] as any[], selfReload: 0, notifySet: [] as any[] }
+function harness(opts: { tabs: Tab[]; view?: any; bridgeDown?: boolean; pong?: (id: number) => boolean | 'hang'; focused?: boolean; autoOpen?: boolean; notify?: string; settings?: Record<string, any>; otherTabs?: number; minimized?: boolean }) {
+  const calls = { reload: [] as number[], create: [] as any[], update: [] as any[], watchdogBodies: [] as any[], selfReload: 0, notifySet: [] as any[], windowCreate: [] as any[], windowUpdate: [] as any[], group: [] as any[], groupUpdate: [] as any[] }
   let notify = opts.notify ?? 'allow'
   const stored: Record<string, any> = {}
   let onAlarm: ((a: any) => void) | undefined
@@ -24,7 +24,7 @@ function harness(opts: { tabs: Tab[]; view?: any; bridgeDown?: boolean; pong?: (
       onInstalled: { addListener: (f: any) => { onInstalled = f } },
     },
     storage: { local: {
-      get: async () => ({ token: 't', port: 8790, ...(opts.autoOpen === undefined ? {} : { autoOpen: opts.autoOpen }), ...stored }),
+      get: async () => ({ token: 't', port: 8790, dedicatedWindow: false, ...(opts.autoOpen === undefined ? {} : { autoOpen: opts.autoOpen }), ...opts.settings, ...stored }),
       set: async (o: any) => { Object.assign(stored, o) },
     } },
     alarms: { get: async () => ({ name: 'watchdog' }), create: () => {}, onAlarm: { addListener: (f: any) => { onAlarm = f } } },
@@ -33,14 +33,23 @@ function harness(opts: { tabs: Tab[]; view?: any; bridgeDown?: boolean; pong?: (
       query: async () => opts.tabs,
       update: async (id: number, p: any) => { calls.update.push([id, p]); return opts.tabs.find(t => t.id === id) },
       reload: async (id: number) => { calls.reload.push(id) },
-      create: async (p: any) => { calls.create.push(p) },
+      create: async (p: any) => { calls.create.push(p); return { id: 99, ...p } },
+      get: async (id: number) => opts.tabs.find(t => t.id === id) ?? { id, windowId: 1 },
+      group: async (p: any) => { calls.group.push(p); return 7 },
       sendMessage: (id: number) => {
         const r = opts.pong?.(id) ?? false
         if (r === 'hang') return new Promise(() => {})
         return r ? Promise.resolve({ pong: true }) : Promise.reject(new Error('Receiving end does not exist'))
       },
     },
-    windows: { get: async () => ({ focused: opts.focused ?? false }), update: async () => {} },
+    windows: {
+      get: async (id: number) => ({ id, focused: opts.focused ?? false, type: 'normal', state: opts.minimized ? 'minimized' : 'normal', left: 0, top: 0, width: 1440, height: 900,
+        tabs: [...opts.tabs.filter(t => t.windowId === id), ...Array.from({ length: opts.otherTabs ?? 0 }, (_, i) => ({ id: 500 + i }))] }),
+      getLastFocused: async () => ({ id: 1, left: 0, top: 0, width: 1440, height: 900 }),
+      create: async (p: any) => { calls.windowCreate.push(p); return { id: 42, tabs: [{ id: 77, windowId: 42 }] } },
+      update: async (id: number, p: any) => { calls.windowUpdate.push([id, p]) },
+    },
+    tabGroups: { query: async () => [], update: async (id: number, p: any) => { calls.groupUpdate.push([id, p]) } },
     contentSettings: { notifications: { get: async () => ({ setting: notify }), set: async (d: any) => { calls.notifySet.push(d); notify = d.setting } } },
   }
   const fetch = async (url: string, init: any) => {
@@ -96,10 +105,10 @@ test('does not reload the tab the user is using unless recovery is urgent', asyn
   assert.deepEqual(urgent.calls.reload, [1])
 })
 
-test('opens a pinned background Teams tab when none is open, unless disabled', async () => {
+test('opens a background Teams tab when none is open, unless disabled', async () => {
   const h = harness({ tabs: [] })
   await h.alarm()
-  assert.equal(JSON.stringify(h.calls.create), JSON.stringify([{ url: 'https://teams.live.com/v2/', active: false, pinned: true }]))
+  assert.equal(JSON.stringify(h.calls.create), JSON.stringify([{ url: 'https://teams.live.com/v2/', active: false }]))
   const off = harness({ tabs: [], autoOpen: false })
   await off.alarm()
   assert.deepEqual(off.calls.create, [])
@@ -136,4 +145,44 @@ test('allows notifications for teams.live.com once and reloads Teams tabs so Chr
   await h.alarm() // already allowed: nothing more
   assert.equal(h.calls.notifySet.length, 1)
   assert.deepEqual(h.calls.reload, [1])
+})
+
+test('moves the Teams tab into its own small unfocused window and never focuses anything', async () => {
+  const h = harness({ tabs: [teams(1)], pong: () => true, otherTabs: 3, settings: { dedicatedWindow: true }, view: { tabAlive: true, urgent: false } })
+  await h.alarm()
+  assert.equal(h.calls.windowCreate.length, 1)
+  const w = h.calls.windowCreate[0]
+  assert.equal(w.tabId, 1)
+  assert.equal(w.focused, false)
+  assert.equal(w.width, 480)
+  assert.equal(w.left, 1440 - 480 - 8) // bottom-right of the window it was in
+  // alone in its window already: nothing to do
+  const alone = harness({ tabs: [teams(1)], pong: () => true, settings: { dedicatedWindow: true }, view: { tabAlive: true, urgent: false } })
+  await alone.alarm()
+  assert.equal(alone.calls.windowCreate.length, 0)
+  // the tab you are looking at in a focused window stays put
+  const busy = harness({ tabs: [teams(1, { active: true })], focused: true, otherTabs: 2, pong: () => true, settings: { dedicatedWindow: true }, view: { tabAlive: true, urgent: false } })
+  await busy.alarm()
+  assert.equal(busy.calls.windowCreate.length, 0)
+})
+
+test('restores a minimized Teams window without focus only when a command waits', async () => {
+  const calm = harness({ tabs: [teams(1)], minimized: true, pong: () => true, settings: { dedicatedWindow: true }, view: { tabAlive: true, urgent: false } })
+  await calm.alarm()
+  assert.equal(calm.calls.windowUpdate.length, 0)
+  const urgent = harness({ tabs: [teams(1)], minimized: true, pong: () => true, settings: { dedicatedWindow: true }, view: { tabAlive: true, urgent: true } })
+  await urgent.alarm()
+  assert.equal(JSON.stringify(urgent.calls.windowUpdate), JSON.stringify([[1, { state: 'normal', focused: false }]]))
+})
+
+test('a new Teams tab opens in the background (own window or inactive tab) and joins the named group', async () => {
+  const win = harness({ tabs: [], settings: { dedicatedWindow: true, groupTitle: 'Claude ↔ Teams' } })
+  await win.alarm()
+  assert.equal(win.calls.windowCreate[0].url, 'https://teams.live.com/v2/')
+  assert.equal(win.calls.windowCreate[0].focused, false)
+  assert.equal(win.calls.group.length, 1)
+  assert.equal(JSON.stringify(win.calls.groupUpdate), JSON.stringify([[7, { title: 'Claude ↔ Teams', collapsed: false }]]))
+  const tab = harness({ tabs: [], settings: { dedicatedWindow: false } })
+  await tab.alarm()
+  assert.equal(JSON.stringify(tab.calls.create), JSON.stringify([{ url: 'https://teams.live.com/v2/', active: false }]))
 })

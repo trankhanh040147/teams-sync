@@ -24,6 +24,7 @@ Repo: https://github.com/trankhanh040147/teams-sync · data: `~/.teams-sync/data
 2. Call `teams_status`. Act on its warnings before anything else:
    - `bridge: NOT reachable` → no MCP process owns the bridge; restart the Claude session/app (or `node <repo>/src/cli.ts sync`).
    - `No Teams tab is connected right now` with a recent `watchdog: checked …` line → the extension is already reloading or reopening the Teams tab. Do not ask the user to reload: wait about a minute, call `teams_status` again, then continue. Read results carry the same note while the mirror may be behind.
+   - A send to a chat that is not open fails with "Teams is not drawing the page" → the Teams window is minimized or fully covered. Ask the user to leave a corner of the small Teams window visible (the extension keeps Teams in its own window); never bring Chrome to the front yourself.
    - `watchdog: not reporting` → Chrome is closed, the extension is older than 0.3, or its token is missing: ask the user to open Chrome, update/reload the extension (`chrome://extensions`) and check the token (`node <repo>/src/cli.ts token`).
    - `Teams page: …` → Teams changed its DOM; see **Maintain**.
 

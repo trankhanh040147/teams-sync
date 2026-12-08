@@ -179,13 +179,22 @@ async function watchdog() {
         return
       }
     }
+    const { dedicatedWindow = true, groupTitle = '' } = await chrome.storage.local.get(['dedicatedWindow', 'groupTitle'])
     if (!tabs.length) {
       if (autoOpen || view.urgent) {
-        await chrome.tabs.create({ url: TEAMS_URL, active: false, pinned: true }).catch(() => {})
-        act('opened a pinned Teams tab (none was open)')
+        // Never in front: a background tab, or its own unfocused window.
+        const tab = dedicatedWindow
+          ? (await createOwnWindow({ url: TEAMS_URL }, await chrome.windows.getLastFocused().catch(() => null)))?.tabs?.[0]
+          : await chrome.tabs.create({ url: TEAMS_URL, active: false }).catch(() => null)
+        if (tab && groupTitle) await putInGroup(tab, groupTitle)
+        act(`opened Teams ${dedicatedWindow ? 'in its own window' : 'in a background tab'} (none was open)`)
       }
       return
     }
+    // Teams only draws (and so only switches chats, sends to another chat, loads history) while it
+    // is visible. A tab in a collapsed group or behind other tabs is not; a small window of its own is.
+    if (dedicatedWindow) await keepInOwnWindow(tabs[0], view.urgent)
+    if (groupTitle) await putInGroup(tabs[0], groupTitle)
     for (const tab of tabs) {
       if (tab.discarded) { await reloadTab(tab, 'discarded by Chrome'); continue }
       // Frozen by Chrome (Energy Saver): its JavaScript is stopped, so it neither syncs nor sends.
@@ -216,6 +225,57 @@ async function keepTeamsUnfrozen() {
   } catch (err) {
     console.warn('[teams-sync] could not set the notification permission', err)
     return false
+  }
+}
+
+// ---- Teams window and tab group ---------------------------------------------------------------
+const WIN_W = 480
+const WIN_H = 680
+
+// Bottom-right corner of the given window (or of a typical screen when unknown).
+function corner(ref) {
+  const right = (ref?.left ?? 0) + (ref?.width ?? 1440)
+  const bottom = (ref?.top ?? 0) + (ref?.height ?? 900)
+  return { left: Math.max(0, right - WIN_W - 8), top: Math.max(0, bottom - WIN_H - 8), width: WIN_W, height: WIN_H }
+}
+
+async function createOwnWindow(what, ref) {
+  const win = await chrome.windows.create({ ...what, ...corner(ref), focused: false, type: 'normal' }).catch(err => {
+    console.warn('[teams-sync] could not create the Teams window', err)
+    return null
+  })
+  if (win) await chrome.storage.local.set({ teamsWindowId: win.id })
+  return win
+}
+
+async function keepInOwnWindow(tab, urgent) {
+  const win = await chrome.windows.get(tab.windowId, { populate: true }).catch(() => null)
+  if (!win) return
+  if (win.type === 'normal' && win.tabs.length === 1) {
+    // Already alone. A minimized window does not draw: restore it (without focus) when a command waits.
+    if (win.state === 'minimized' && urgent) {
+      await chrome.windows.update(win.id, { state: 'normal', focused: false }).catch(() => {})
+      act('restored the minimized Teams window')
+    }
+    return
+  }
+  if (tab.active && win.focused) return // you are using it right now: move it later
+  if (await createOwnWindow({ tabId: tab.id }, win)) act('moved Teams into its own small window')
+}
+
+async function putInGroup(tab, title) {
+  try {
+    const fresh = await chrome.tabs.get(tab.id)
+    const groups = await chrome.tabGroups.query({ windowId: fresh.windowId, title })
+    if (groups[0] && fresh.groupId === groups[0].id) return
+    if (groups[0]) {
+      await chrome.tabs.group({ tabIds: [fresh.id], groupId: groups[0].id })
+    } else {
+      const groupId = await chrome.tabs.group({ tabIds: [fresh.id], createProperties: { windowId: fresh.windowId } })
+      await chrome.tabGroups.update(groupId, { title, collapsed: false })
+    }
+  } catch (err) {
+    console.warn('[teams-sync] could not put Teams in the tab group', err)
   }
 }
 
